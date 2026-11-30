@@ -45,20 +45,16 @@ GitHub Actions builds and tests Windows and Linux on every push, and uploads `IR
 
 Run the tests and the load check before every push. If you change audio behaviour, add a test that compares against a direct calculation.
 
-## Open problem: Reason doesn't show the latest build
+## Solved: Reason didn't show the library build
 
-- The first build (`86d6c4f`) loaded and sounded good in the owner's DAW, which is Reason.
-- After the library build (`f8ced02`, then `8122a4c`), Reason reported "errors with some plugins" at startup, and IRPaul didn't appear.
-- `PluginLoadCheck` passes against the Windows CI build: scan, instance, audio, state and editor are all fine. So JUCE's VST3 host has no problem with it.
-- Suspects, most likely first:
-  1. **Leftover files.** Older CI zips held only `Contents/`, with no `IRPaul.vst3/` folder around it (fixed in `8122a4c`). A stray `VST3\Contents\...` or a duplicate copy can confuse Reason. Check `C:\Program Files\Common Files\VST3\` and keep only `IRPaul.vst3\Contents\x86_64-win\IRPaul.vst3`.
-  2. **Reason has marked the plugin as failed** and skips it. Check Preferences → Plugins for IRPaul's status and error text, then re-enable or rescan it.
-  3. **Something Reason-specific in the changes since `86d6c4f`:** 4 new parameters (`alignA/B`, `lengthA/B`); `AsyncUpdater` plus a parameter listener on the processor; the editor now creates `LibraryStore`, which opens a settings file and starts a thread. Reason may scan or validate plugins differently from JUCE's host. To narrow it down, try the `86d6c4f` build again, then bisect.
-- Get Reason's exact error text and version (Help → About) before changing code.
+- After `f8ced02`, Reason reported "errors with some plugins" at startup and IRPaul didn't appear.
+- Solved on 2026-11-30 with no code change. A local build of `c7a4b88`, copied to `C:\Program Files\Common Files\VST3\IRPaul.vst3\` as one folder, appears in Reason 14.0.2. It loads, sounds right and recalls its settings.
+- The likely cause was bad install files from older CI zips, which held only `Contents/` (fixed in `8122a4c`). When installing, copy the whole `IRPaul.vst3` folder and make sure there's no stray `VST3\Contents\`.
+- The owner's Reason 14 crash dumps from that day come from other plugins (`Meter.vst3`, Airwindows Consolidated), not IRPaul. Check `%APPDATA%\Propellerhead Software\Reason\Logs\` before blaming IRPaul for a Reason crash.
 
 ## Roadmap
 
-1. Fix the Reason problem above.
+1. ~~Fix the Reason problem.~~ Done.
 2. Response screen with draggable EQ points, as in the mock-up: an IR curve and an EQ'd curve; L and H handles for the cuts, 1 and 2 for the bells; scroll changes Q.
 3. Capture mode: the plugin plays a log sine sweep out and records the mic in the same process call, then deconvolves (Farina inverse filter), trims and saves to the library. Also support dragging the sweep onto a DAW track as a fallback. The mock-up's capture section has the step-by-step text and a working deconvolution in JavaScript.
 4. Hardware-style interface.
