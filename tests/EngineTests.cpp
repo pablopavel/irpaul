@@ -135,6 +135,46 @@ int main()
         CHECK (maxError (r, want) < 1e-3f, "right max error %g", maxError (r, want));
     });
 
+    test ("long room IR adds no echoes of its own", [&] {
+        // A 1.8 s IR with a few far-apart reflections exercises the long-tail partitions of the
+        // convolution. Any energy that is not in the IR itself would show up as a stray echo.
+        std::vector<float> room ((size_t) (1.8 * sr), 0.0f);
+        const std::pair<int, float> taps[] = { { 0, 1.0f }, { 37, -0.4f }, { 900, 0.2f }, { 14400, 0.08f },
+                                               { 40000, -0.03f }, { 86000, 0.01f } };
+        for (auto [i, v] : taps) room[(size_t) i] = v;
+        const auto h = unitEnergy (room);
+
+        Rig rig; rig.load (0, room);
+        std::vector<float> click ((size_t) (2.0 * sr), 0.0f);
+        click[0] = 1.0f;
+        auto [l, r] = rig.run (click);
+        CHECK (maxError (l, std::vector<float> (h.begin(), h.end())) < 1e-4f, "impulse error %g", maxError (l, h));
+
+        float stray = 0.0f;   // largest output where the IR is silent
+        for (size_t i = 0; i < l.size(); ++i)
+            if (i >= h.size() || std::abs (h[i]) < 1e-30f) stray = std::max (stray, std::abs (l[i]));
+        CHECK (juce::Decibels::gainToDecibels (stray) < -90.0f, "stray energy at %.1f dB", juce::Decibels::gainToDecibels (stray));
+
+        // Noise through the same IR with uneven host block sizes, as some DAWs send.
+        Rig rig2; rig2.load (0, room);
+        const auto in = noise ((int) (2.2 * sr), 3);
+        std::vector<float> l2 (in.size()), r2 (in.size());
+        const int sizes[] = { 256, 17, 1, 200, 64, 255, 128 };
+        for (size_t s = 0, k = 0; s < in.size(); ++k)
+        {
+            const int n = (int) std::min ((size_t) sizes[k % 7], in.size() - s);
+            rig2.engine.process (in.data() + s, l2.data() + s, r2.data() + s, n);
+            s += (size_t) n;
+        }
+        std::vector<float> want (in.size(), 0.0f);
+        for (auto [i, v] : taps)
+        {
+            juce::ignoreUnused (v);
+            for (size_t n = (size_t) i; n < in.size(); ++n) want[n] += h[(size_t) i] * in[n - (size_t) i];
+        }
+        CHECK (maxError (l2, want) < 1e-3f, "noise error %g", maxError (l2, want));
+    });
+
     test ("passes the DI through when no IR is loaded", [&] {
         Rig rig;
         auto [l, r] = rig.run (x);
