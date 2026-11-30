@@ -118,9 +118,12 @@ void IRPaulProcessor::pushSlotToEngine (int slot)
     }
 
     auto spectrum = irpaul::irSpectrum (shaped, rate, irpaul::responseFrequencies());
+    const int previewSamples = juce::jmin (shaped.getNumSamples(), (int) std::ceil (0.01 * rate));
+    std::vector<float> waveform (shaped.getReadPointer (0), shaped.getReadPointer (0) + previewSamples);
     {
         const juce::ScopedLock sl (slotLock);
         raw[(size_t) slot].spectrum = std::move (spectrum);
+        raw[(size_t) slot].waveform = std::move (waveform);
     }
     engine.loadIR (slot, std::move (shaped), rate);
 }
@@ -129,6 +132,12 @@ irpaul::Spectrum IRPaulProcessor::getSlotSpectrum (int slot) const
 {
     const juce::ScopedLock sl (slotLock);
     return raw[(size_t) slot].spectrum;
+}
+
+std::vector<float> IRPaulProcessor::getSlotWaveform (int slot) const
+{
+    const juce::ScopedLock sl (slotLock);
+    return raw[(size_t) slot].waveform;
 }
 
 IRPaulProcessor::SlotInfo IRPaulProcessor::getSlotInfo (int slot) const
@@ -202,6 +211,12 @@ void IRPaulProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     auto* l = mono.getWritePointer (1);
     auto* r = mono.getWritePointer (2);
     engine.process (in, l, r, n);
+
+    const auto rangeL = juce::FloatVectorOperations::findMinAndMax (l, n);
+    const auto rangeR = juce::FloatVectorOperations::findMinAndMax (r, n);
+    const float peak = juce::jmax (std::abs (rangeL.getStart()), std::abs (rangeL.getEnd()),
+                                   std::abs (rangeR.getStart()), std::abs (rangeR.getEnd()));
+    for (float seen = outputPeak.load(); peak > seen && ! outputPeak.compare_exchange_weak (seen, peak);) {}
 
     if (numOut >= 2)
     {

@@ -54,6 +54,12 @@ public:
         on irpaul::responseFrequencies(). Empty when the slot is empty. */
     irpaul::Spectrum getSlotSpectrum (int slot) const;
 
+    /** The first 10 ms of a slot's IR as it plays (after Align and Length), for drawing. */
+    std::vector<float> getSlotWaveform (int slot) const;
+
+    /** The highest absolute output sample since the last call, for the meter. */
+    float takeOutputPeak() { return outputPeak.exchange (0.0f); }
+
     /** The engine settings the current parameter values give. */
     irpaul::EngineParams getEngineParams() const { return readParams(); }
 
@@ -70,7 +76,8 @@ private:
     void handleAsyncUpdate() override;
     void pushSlotToEngine (int slot);
 
-    struct RawIR { juce::AudioBuffer<float> buffer; double sampleRate = 0.0; irpaul::IRInfo info; double playedMs = 0.0; irpaul::Spectrum spectrum; };
+    struct RawIR { juce::AudioBuffer<float> buffer; double sampleRate = 0.0; irpaul::IRInfo info; double playedMs = 0.0; irpaul::Spectrum spectrum; std::vector<float> waveform; };
+    std::atomic<float> outputPeak { 0.0f };
     std::array<RawIR, irpaul::IREngine::numSlots> raw;
 
     irpaul::IREngine engine;

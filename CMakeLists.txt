@@ -45,7 +45,9 @@ target_sources(IRPaul PRIVATE
     src/LibraryStore.cpp
     src/PluginProcessor.cpp
     src/PluginEditor.cpp
-    src/ResponseScreen.cpp)
+    src/ResponseScreen.cpp
+    src/FaceplateLook.cpp
+    src/FaceplateControls.cpp)
 
 target_include_directories(IRPaul PRIVATE src)
 
@@ -106,10 +108,13 @@ if(IRPAUL_BUILD_TESTS)
         src/PluginProcessor.cpp
         src/PluginEditor.cpp
         src/ResponseScreen.cpp
+        src/FaceplateLook.cpp
+        src/FaceplateControls.cpp
         tests/EditorSnapshot.cpp)
     target_include_directories(IRPaulEditorSnapshot PRIVATE src)
     target_compile_definitions(IRPaulEditorSnapshot PRIVATE
         JucePlugin_Name="IRPaul"
+        JucePlugin_VersionString="${PROJECT_VERSION}"
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0)
     target_link_libraries(IRPaulEditorSnapshot

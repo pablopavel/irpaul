@@ -1,68 +1,67 @@
 #include "PluginEditor.h"
 
+using namespace faceplate;
+
 namespace
 {
-    const juce::Colour plate { 0xff202123 }, well { 0xff111213 }, ink { 0xffece6d8 }, mute { 0xff9d988d }, red { 0xffe8492f };
-    constexpr int libraryWidth = 340;
+    constexpr int defaultWidth = 1180, defaultHeight = 820;
+
+    juce::String slotLabel (const juce::File& f) { return f == juce::File() ? juce::String ("empty") : f.getFileNameWithoutExtension(); }
 }
 
 IRPaulEditor::IRPaulEditor (IRPaulProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), screen (p), params (p)
+    : AudioProcessorEditor (&p), processor (p), screen (p),
+      lowCut (p.apvts, "lowCut", "Low cut"), highCut (p.apvts, "highCut", "High cut"),
+      body (p.apvts, "bell1Gain", "Body"), presence (p.apvts, "bell2Gain", "Presence"),
+      mix (p.apvts, "mix", "Mix"), output (p.apvts, "output", "Output"),
+      meter ([&p] { return p.takeOutputPeak(); })
 {
-    screenLegend.setText ("Solid: output after EQ.  Dashed: IR alone.  Drag points, scroll a bell for width, double-click to reset.",
-                          juce::dontSendNotification);
-    screenLegend.setColour (juce::Label::textColourId, mute);
-    screenLegend.setFont (juce::FontOptions (13.0f));
+    setLookAndFeel (&look);
+
     addAndMakeVisible (screen);
-    addAndMakeVisible (screenLegend);
+    speaker.setMic (0.35f, false);
+    addAndMakeVisible (speaker);
 
     for (int s = 0; s < 2; ++s)
     {
-        auto& row = slots[(size_t) s];
-        row.load.setButtonText (s == 0 ? "Load IR A..." : "Load IR B...");
-        row.load.onClick = [this, s] { chooseFile (s); };
-        row.clear.onClick = [this, s] { processor.clearSlot (s); };
-        row.name.setColour (juce::Label::textColourId, ink);
-        row.info.setColour (juce::Label::textColourId, mute);
-        row.info.setFont (juce::FontOptions (13.0f));
-        for (auto* c : std::initializer_list<juce::Component*> { &row.load, &row.clear, &row.name, &row.info })
-            addAndMakeVisible (c);
+        slots[(size_t) s] = std::make_unique<SlotCard> (p.apvts, s);
+        slots[(size_t) s]->onLoad = [this, s] { chooseFile (s); };
+        slots[(size_t) s]->onClear = [this, s] { processor.clearSlot (s); };
+        addAndMakeVisible (*slots[(size_t) s]);
     }
 
-    status.setColour (juce::Label::textColourId, mute);
-    status.setFont (juce::FontOptions (13.0f));
-    showStatus ("Pick an IR from the library, drop a file on a slot, or use Load.", false);
-    addAndMakeVisible (status);
-    addAndMakeVisible (params);
+    blend.setSliderStyle (juce::Slider::LinearHorizontal);
+    blend.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    blend.setTitle ("Blend A to B");
+    blend.setDoubleClickReturnValue (true, 0.0);
+    blend.onValueChange = [this] { repaint (blendArea); };
+    blendAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (p.apvts, "blend", blend);
+    addAndMakeVisible (blend);
 
-    // Library panel
-    libraryTitle.setFont (juce::FontOptions (16.0f, juce::Font::bold));
-    libraryTitle.setColour (juce::Label::textColourId, ink);
-    libraryCount.setColour (juce::Label::textColourId, mute);
-    libraryCount.setFont (juce::FontOptions (13.0f));
-    libraryCount.setJustificationType (juce::Justification::centredRight);
+    for (auto* k : { &lowCut, &highCut, &body, &presence, &mix, &output })
+        addAndMakeVisible (k);
+    addAndMakeVisible (meter);
 
+    // Library
+    search.setTextToShowWhenEmpty ("Search name or pack", colour::mute);
+    search.setFont (bodyFont (15.0f));
+    search.setIndents (8, 6);
+    search.onTextChange = [this] { refreshLibrary(); };
     addFolder.onClick = [this] { chooseFolder(); };
     rescan.onClick = [this] { library->rescan(); };
     removeFolder.onClick = [this] {
         if (folderMenu.getSelectedItemIndex() >= 0)
             library->removeFolder (library->getFolders()[folderMenu.getSelectedItemIndex()]);
     };
+    addFolder.setTooltip ("Add a folder of IRs: a pack, or a folder of packs");
+    removeFolder.setTooltip ("Remove the folder shown on the left from the library");
     folderMenu.setTextWhenNothingSelected ("No folders yet");
     folderMenu.setTextWhenNoChoicesAvailable ("No folders yet");
+    folderMenu.setTooltip ("Folders in the library");
     folderMenu.onChange = [this] { removeFolder.setEnabled (folderMenu.getSelectedItemIndex() >= 0); };
-
     packMenu.onChange = [this] { refreshLibrary(); };
-    search.setTextToShowWhenEmpty ("Search name or pack", mute);
-    search.onTextChange = [this] { refreshLibrary(); };
-
-    results.setRowHeight (34);
-    results.setColour (juce::ListBox::backgroundColourId, well);
-    toA.onClick = [this] { loadSelected (0); };
-    toB.onClick = [this] { loadSelected (1); };
-
-    for (auto* c : std::initializer_list<juce::Component*> { &libraryTitle, &libraryCount, &addFolder, &removeFolder, &rescan,
-                                                             &folderMenu, &packMenu, &search, &results, &toA, &toB })
+    results.setRowHeight (40);
+    for (auto* c : std::initializer_list<juce::Component*> { &search, &addFolder, &rescan, &removeFolder, &folderMenu, &packMenu, &results })
         addAndMakeVisible (c);
 
     processor.addChangeListener (this);
@@ -70,92 +69,190 @@ IRPaulEditor::IRPaulEditor (IRPaulProcessor& p)
     refreshSlots();
     refreshFolderMenu();
     refreshLibrary();
+    startTimerHz (4);
 
     setResizable (true, true);
-    setResizeLimits (860, 760, 1600, 1400);
-    setSize (960, 900);
+    setResizeLimits (1040, 740, 1800, 1250);
+    setSize (defaultWidth, defaultHeight);
 }
 
 IRPaulEditor::~IRPaulEditor()
 {
     processor.removeChangeListener (this);
     library->removeChangeListener (this);
+    setLookAndFeel (nullptr);
+}
+
+//==============================================================================
+void IRPaulEditor::resized()
+{
+    auto area = getLocalBounds();
+    bar = area.removeFromTop (66);
+    lcd = bar.withTrimmedLeft (330).withTrimmedRight (34).reduced (0, 15);
+
+    auto deck = area.reduced (10, 0).withTrimmedBottom (14);
+    auto top = deck.removeFromTop (juce::roundToInt (deck.getHeight() * 0.45f));
+    screenSection = top.removeFromLeft (juce::roundToInt (top.getWidth() * 0.66f));
+    speakerSection = top;
+    librarySection = deck.removeFromLeft (juce::roundToInt (deck.getWidth() * 0.31f));
+    slotsSection = deck.removeFromLeft (juce::roundToInt (deck.getWidth() * 0.53f));
+    toneSection = deck;
+
+    auto inner = [] (juce::Rectangle<int> r) { return r.reduced (18, 14).withTrimmedTop (28); };
+
+    // Response screen
+    {
+        auto r = inner (screenSection);
+        legendArea = r.removeFromBottom (20);
+        r.removeFromBottom (6);
+        screen.setBounds (r);
+    }
+
+    // Speaker, with a few words underneath
+    {
+        auto r = inner (speakerSection);
+        speakerText = r.removeFromBottom (64);
+        speaker.setBounds (r);
+    }
+
+    // Library
+    {
+        auto r = inner (librarySection);
+        libraryHead = librarySection.reduced (18, 14).withHeight (24);
+        search.setBounds (r.removeFromTop (32));
+        r.removeFromTop (8);
+        auto buttons = r.removeFromTop (32);
+        const int w = (buttons.getWidth() - 12) / 3;
+        addFolder.setBounds (buttons.removeFromLeft (w)); buttons.removeFromLeft (6);
+        rescan.setBounds (buttons.removeFromLeft (w));    buttons.removeFromLeft (6);
+        removeFolder.setBounds (buttons);
+        r.removeFromTop (8);
+        auto menus = r.removeFromTop (30);
+        folderMenu.setBounds (menus.removeFromLeft (menus.getWidth() / 2 - 3));
+        menus.removeFromLeft (6);
+        packMenu.setBounds (menus);
+        r.removeFromTop (8);
+        results.setBounds (r);
+    }
+
+    // Slots and blend
+    {
+        auto r = inner (slotsSection);
+        const int card = (r.getHeight() - 46) / 2;
+        slots[0]->setBounds (r.removeFromTop (card));
+        blendArea = r.removeFromTop (46);
+        blend.setBounds (blendArea.withTrimmedLeft (24).withTrimmedRight (72).reduced (0, 6));
+        slots[1]->setBounds (r);
+    }
+
+    // Tone and output
+    {
+        auto r = inner (toneSection);
+        meter.setBounds (r.removeFromBottom (36));
+        r.removeFromBottom (12);
+        const int rowH = r.getHeight() / 2, colW = r.getWidth() / 3;
+        faceplate::Knob* knobs[] = { &lowCut, &highCut, &body, &presence, &mix, &output };
+        for (int i = 0; i < 6; ++i)
+            knobs[i]->setBounds (juce::Rectangle<int> (r.getX() + (i % 3) * colW, r.getY() + (i / 3) * rowH, colW, rowH).reduced (2, 4));
+    }
 }
 
 void IRPaulEditor::paint (juce::Graphics& g)
 {
-    g.fillAll (plate);
-    g.setColour (ink);
-    g.setFont (juce::FontOptions (22.0f, juce::Font::bold));
-    g.drawText ("IRPAUL", 16, 10, 200, 28, juce::Justification::centredLeft);
-    g.setColour (red);
-    g.fillEllipse (112.0f, 19.0f, 10.0f, 10.0f);
+    const auto bounds = getLocalBounds().toFloat();
+    g.fillAll (colour::background);
+    paintPlate (g, bounds);
+    paintScrew (g, { 14.0f, 14.0f }, 35.0f);
+    paintScrew (g, { bounds.getRight() - 14.0f, 14.0f }, -20.0f);
+    paintScrew (g, { 14.0f, bounds.getBottom() - 14.0f }, 80.0f);
+    paintScrew (g, { bounds.getRight() - 14.0f, bounds.getBottom() - 14.0f }, 10.0f);
 
-    g.setColour (juce::Colours::black);
-    g.fillRect (libraryWidth + 16, 48, 1, getHeight() - 64);
+    // Header: jewel, logo, LCD
+    const float cy = (float) bar.getCentreY();
+    const auto jewel = juce::Rectangle<float> (14.0f, 14.0f).withCentre ({ 44.0f, cy });
+    g.setColour (juce::Colour (0xff555555));
+    g.fillEllipse (jewel.expanded (4.0f));
+    g.setColour (juce::Colour (0xff111111));
+    g.fillEllipse (jewel.expanded (3.0f));
+    g.setColour (colour::red.withAlpha (0.35f));
+    g.fillEllipse (jewel.expanded (6.0f));
+    juce::ColourGradient gem (juce::Colour (0xffffc0b4), jewel.getX() + 5.0f, jewel.getY() + 5.0f, juce::Colour (0xff7a1d10), jewel.getRight(), jewel.getBottom(), true);
+    gem.addColour (0.55, colour::red);
+    g.setGradientFill (gem);
+    g.fillEllipse (jewel);
+
+    const auto logo = juce::Rectangle<float> (64.0f, cy - 19.0f, 112.0f, 38.0f);
+    g.setColour (colour::ink);
+    g.drawRect (logo, 2.0f);
+    g.setFont (juce::Font (panelFont (30.0f)).withExtraKerningFactor (0.04f));
+    g.drawText ("IRPAUL", logo, juce::Justification::centred, false);
+    g.setColour (colour::mute);
+    g.setFont (panelFont (15.0f, false));
+    g.drawText ("Cabinet IR loader", juce::Rectangle<float> (188.0f, cy - 17.0f, 130.0f, 17.0f), juce::Justification::centredLeft, false);
+    g.drawText ("v" JucePlugin_VersionString, juce::Rectangle<float> (188.0f, cy, 130.0f, 17.0f), juce::Justification::centredLeft, false);
+
+    paintWell (g, lcd.toFloat());
+    juce::String lcdText = status;
+    if (lcdText.isEmpty())
+        lcdText = "A: " + slotLabel (processor.getSlotFile (0)) + "   " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7")) + "   B: " + slotLabel (processor.getSlotFile (1));
+    g.setColour (statusIsError ? colour::red : colour::green);
+    g.setFont (juce::Font (panelFont (16.0f, false)).withExtraKerningFactor (0.03f));
+    g.drawText (lcdText, lcd.toFloat().reduced (12.0f, 0.0f), juce::Justification::centredLeft, true);
+
+    // Section grooves and titles
+    paintGroove (g, { 0.0f, (float) bar.getBottom(), bounds.getRight(), (float) bar.getBottom() });
+    paintGroove (g, { (float) screenSection.getRight(), (float) screenSection.getY(), (float) screenSection.getRight(), (float) screenSection.getBottom() });
+    paintGroove (g, { (float) screenSection.getX(), (float) screenSection.getBottom(), (float) speakerSection.getRight(), (float) screenSection.getBottom() });
+    paintGroove (g, { (float) librarySection.getRight(), (float) librarySection.getY(), (float) librarySection.getRight(), (float) librarySection.getBottom() });
+    paintGroove (g, { (float) slotsSection.getRight(), (float) slotsSection.getY(), (float) slotsSection.getRight(), (float) slotsSection.getBottom() });
+
+    auto title = [&g] (juce::Rectangle<int> section, const juce::String& text) {
+        paintSectionTitle (g, section.reduced (18, 14).withHeight (20).toFloat(), text);
+    };
+    title (screenSection, "Response and EQ");
+    title (speakerSection, "Mic placement");
+    title (slotsSection, "Slots");
+    title (toneSection, "Tone and output");
+    paintSectionTitle (g, libraryHead.toFloat().withHeight (20.0f), "IR library");
+    g.setColour (colour::mute);
+    g.setFont (bodyFont (13.0f));
+    g.drawText (libraryCount, libraryHead.toFloat().withHeight (20.0f), juce::Justification::centredRight, true);
+
+    // Screen legend
+    auto legend = legendArea.toFloat();
+    auto swatch = [&] (juce::Colour c, float thickness, const juce::String& text, float width) {
+        auto item = legend.removeFromLeft (width);
+        g.setColour (c);
+        g.fillRect (item.removeFromLeft (18.0f).withSizeKeepingCentre (18.0f, thickness));
+        g.setColour (colour::mute);
+        g.drawText (text, item.withTrimmedLeft (6.0f), juce::Justification::centredLeft, false);
+    };
+    g.setFont (bodyFont (13.0f));
+    swatch (colour::ink, 3.0f, "Output after EQ", 140.0f);
+    swatch (juce::Colour (0xff8f988f), 1.0f, "IR alone", 100.0f);
+    g.setColour (colour::mute);
+    g.drawText ("Drag points, scroll a bell for width, double-click to reset", legend, juce::Justification::centredLeft, true);
+
+    // Speaker caption
+    auto caption = speakerText.toFloat();
+    g.setColour (colour::ink);
+    g.setFont (panelFont (22.0f));
+    g.drawText ("Comes with IR capture", caption.removeFromTop (28.0f), juce::Justification::centredLeft, false);
+    g.setColour (colour::mute);
+    g.setFont (bodyFont (13.0f));
+    g.drawFittedText ("Capture a grid of mic positions on your cab, and IRPaul will move between them as you drag the mic.",
+                      caption.toNearestInt(), juce::Justification::topLeft, 2);
+
+    // Blend labels
+    g.setColour (colour::mute);
+    g.setFont (juce::Font (panelFont (14.0f)).withExtraKerningFactor (0.06f));
+    g.drawText ("A", blendArea.withWidth (18).toFloat(), juce::Justification::centredLeft, false);
+    g.setColour (colour::ink);
+    g.drawText ("B " + juce::String (juce::roundToInt (blend.getValue())) + "%",
+                blendArea.withTrimmedLeft (blendArea.getWidth() - 64).toFloat(), juce::Justification::centredRight, false);
 }
 
-void IRPaulEditor::resized()
-{
-    auto area = getLocalBounds().reduced (16);
-    area.removeFromTop (34);
-
-    // Library on the left
-    auto lib = area.removeFromLeft (libraryWidth);
-    area.removeFromLeft (17);
-
-    auto head = lib.removeFromTop (24);
-    libraryTitle.setBounds (head.removeFromLeft (120));
-    libraryCount.setBounds (head);
-    lib.removeFromTop (6);
-
-    auto folderRow = lib.removeFromTop (28);
-    removeFolder.setBounds (folderRow.removeFromRight (70));
-    folderRow.removeFromRight (6);
-    folderMenu.setBounds (folderRow);
-    lib.removeFromTop (6);
-
-    auto buttons = lib.removeFromTop (28);
-    addFolder.setBounds (buttons.removeFromLeft (buttons.getWidth() / 2 - 3));
-    buttons.removeFromLeft (6);
-    rescan.setBounds (buttons);
-    lib.removeFromTop (10);
-
-    search.setBounds (lib.removeFromTop (28));
-    lib.removeFromTop (6);
-    packMenu.setBounds (lib.removeFromTop (28));
-    lib.removeFromTop (6);
-
-    auto loadRow = lib.removeFromBottom (30);
-    toA.setBounds (loadRow.removeFromLeft (loadRow.getWidth() / 2 - 3));
-    loadRow.removeFromLeft (6);
-    toB.setBounds (loadRow);
-    lib.removeFromBottom (6);
-    results.setBounds (lib);
-
-    // Response screen, slots and parameters on the right
-    screen.setBounds (area.removeFromTop (juce::jlimit (220, 380, area.getHeight() * 3 / 10)));
-    screenLegend.setBounds (area.removeFromTop (22));
-    area.removeFromTop (8);
-
-    for (auto& row : slots)
-    {
-        auto line = area.removeFromTop (30);
-        row.load.setBounds (line.removeFromLeft (110));
-        row.clear.setBounds (line.removeFromRight (60));
-        line.removeFromLeft (8);
-        row.name.setBounds (line);
-        auto infoLine = area.removeFromTop (20);
-        infoLine.removeFromLeft (118);
-        row.info.setBounds (infoLine);
-        area.removeFromTop (6);
-    }
-
-    status.setBounds (area.removeFromTop (22));
-    area.removeFromTop (6);
-    params.setBounds (area);
-}
-
+//==============================================================================
 void IRPaulEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
     if (source == static_cast<juce::ChangeBroadcaster*> (&library.getObject()))
@@ -167,30 +264,42 @@ void IRPaulEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
         refreshSlots();
 }
 
+void IRPaulEditor::timerCallback()
+{
+    if (statusTicks > 0 && --statusTicks == 0)
+    {
+        status.clear();
+        statusIsError = false;
+        repaint (lcd);
+    }
+}
+
 void IRPaulEditor::refreshSlots()
 {
     for (int s = 0; s < 2; ++s)
     {
-        auto& row = slots[(size_t) s];
         const auto f = processor.getSlotFile (s);
         const auto info = processor.getSlotInfo (s);
-        row.name.setText (f == juce::File() ? juce::String ("Empty") : f.getFileName(), juce::dontSendNotification);
-        row.clear.setEnabled (f != juce::File());
 
         juce::String text;
         if (info.loaded)
         {
-            text << irpaul::formatMs (info.original.lengthMs) << " file";
+            text << irpaul::formatMs (info.original.lengthMs);
             if (info.original.onsetMs >= 0.05)
                 text << " · starts " << irpaul::formatMs (info.original.onsetMs) << " in";
-            text << " · sound dies away by " << irpaul::formatMs (info.original.tailMs);
+            text << " · dies away by " << irpaul::formatMs (info.original.tailMs);
             if (std::abs (info.playedMs - info.original.lengthMs) > 0.05)
                 text << " · playing " << irpaul::formatMs (info.playedMs);
         }
-        row.info.setText (text, juce::dontSendNotification);
+        else
+            text = "No IR loaded";
+
+        slots[(size_t) s]->setContents (f == juce::File() ? juce::String ("Empty") : f.getFileNameWithoutExtension(),
+                                        text, processor.getSlotWaveform (s), info.loaded);
     }
     screen.refreshIR();
-    updateLibraryButtons();
+    results.updateContent();
+    repaint (lcd);
 }
 
 void IRPaulEditor::refreshFolderMenu()
@@ -199,9 +308,12 @@ void IRPaulEditor::refreshFolderMenu()
     const auto previous = folderMenu.getText();
     folderMenu.clear (juce::dontSendNotification);
     for (int i = 0; i < folders.size(); ++i)
-        folderMenu.addItem (folders[i], i + 1);
+        folderMenu.addItem (juce::File (folders[i]).getFileName(), i + 1);
 
-    const int keep = folders.indexOf (previous);
+    int keep = -1;
+    for (int i = 0; i < folders.size(); ++i)
+        if (juce::File (folders[i]).getFileName() == previous)
+            keep = i;
     folderMenu.setSelectedItemIndex (keep >= 0 ? keep : (folders.isEmpty() ? -1 : 0), juce::dontSendNotification);
     removeFolder.setEnabled (folderMenu.getSelectedItemIndex() >= 0);
 }
@@ -221,70 +333,55 @@ void IRPaulEditor::refreshLibrary()
     packMenu.setSelectedId (packIndex >= 0 ? packIndex + 2 : 1, juce::dontSendNotification);
 
     visible = irpaul::filterLibrary (entries, search.getText(), packIndex >= 0 ? currentPack : juce::String());
-    results.updateContent();
     results.deselectAllRows();
+    results.updateContent();
     results.repaint();
 
     if (library->getFolders().isEmpty())
-        libraryCount.setText ("Add a folder of IRs to start", juce::dontSendNotification);
+        libraryCount = "Add a folder of IRs to start";
     else if (library->isScanning())
-        libraryCount.setText ("Scanning...", juce::dontSendNotification);
+        libraryCount = "Scanning...";
     else
-        libraryCount.setText (juce::String ((int) visible.size()) + " of " + juce::String ((int) entries.size()) + " IRs, "
-                                  + juce::String (packs.size()) + (packs.size() == 1 ? " pack" : " packs"),
-                              juce::dontSendNotification);
-    updateLibraryButtons();
+        libraryCount = juce::String ((int) visible.size()) + " of " + juce::String ((int) entries.size()) + " IRs, "
+                       + juce::String (packs.size()) + (packs.size() == 1 ? " pack" : " packs");
+    repaint (libraryHead);
 }
 
-void IRPaulEditor::updateLibraryButtons()
-{
-    const bool any = results.getSelectedRow() >= 0;
-    toA.setEnabled (any);
-    toB.setEnabled (any);
-}
-
-void IRPaulEditor::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected)
+juce::Component* IRPaulEditor::refreshComponentForRow (int row, bool selected, juce::Component* existing)
 {
     if (row < 0 || row >= (int) visible.size())
-        return;
+    {
+        delete existing;
+        return nullptr;
+    }
+
+    auto* rowComponent = dynamic_cast<LibraryRow*> (existing);
+    if (rowComponent == nullptr)
+    {
+        delete existing;
+        rowComponent = new LibraryRow (results);
+        rowComponent->onLoad = [this] (int r, int slot) { loadRow (r, slot); };
+    }
+
     const auto& e = library->getEntries()[(size_t) visible[(size_t) row]];
-
-    if (selected)
-        g.fillAll (ink.withAlpha (0.16f));
-
-    // Mark IRs already loaded in a slot, A in cream and B in red, as in the mock-up.
-    for (int s = 0; s < 2; ++s)
-        if (processor.getSlotFile (s) == e.file)
-        {
-            g.setColour (s == 0 ? ink : red);
-            g.fillRect (s * 4, 0, 3, height);
-        }
-
-    g.setColour (ink);
-    g.setFont (juce::FontOptions (14.0f));
-    g.drawText (e.name, 10, 2, width - 14, height / 2, juce::Justification::bottomLeft, true);
-    g.setColour (mute);
-    g.setFont (juce::FontOptions (12.0f));
-    g.drawText (e.pack, 10, height / 2, width - 14, height / 2 - 2, juce::Justification::topLeft, true);
+    rowComponent->set (row, e.name, e.pack, processor.getSlotFile (0) == e.file, processor.getSlotFile (1) == e.file, selected);
+    return rowComponent;
 }
 
-void IRPaulEditor::listBoxItemDoubleClicked (int row, const juce::MouseEvent& e)
+void IRPaulEditor::loadRow (int row, int slot)
 {
-    results.selectRow (row);
-    loadSelected (e.mods.isShiftDown() ? 1 : 0);
-}
-
-void IRPaulEditor::loadSelected (int slot)
-{
-    const int row = results.getSelectedRow();
     if (row < 0 || row >= (int) visible.size())
         return;
-    const auto file = library->getEntries()[(size_t) visible[(size_t) row]].file;
+    results.selectRow (row);
+    loadFile (slot, library->getEntries()[(size_t) visible[(size_t) row]].file);
+}
+
+void IRPaulEditor::loadFile (int slot, const juce::File& file)
+{
     if (auto err = processor.loadSlot (slot, file); err.isNotEmpty())
         showStatus (err, true);
     else
-        showStatus ("Loaded " + file.getFileName() + " into " + (slot == 0 ? "A" : "B") + ".", false);
-    results.repaint();
+        showStatus ("Loaded " + file.getFileNameWithoutExtension() + " into " + (slot == 0 ? "A" : "B"), false);
 }
 
 void IRPaulEditor::chooseFile (int slot)
@@ -296,12 +393,7 @@ void IRPaulEditor::chooseFile (int slot)
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [this, slot] (const juce::FileChooser& fc) {
                               if (auto f = fc.getResult(); f.existsAsFile())
-                              {
-                                  if (auto err = processor.loadSlot (slot, f); err.isNotEmpty())
-                                      showStatus (err, true);
-                                  else
-                                      showStatus ({}, false);
-                              }
+                                  loadFile (slot, f);
                           });
 }
 
@@ -318,8 +410,19 @@ void IRPaulEditor::chooseFolder()
 
 void IRPaulEditor::showStatus (const juce::String& message, bool isError)
 {
-    status.setColour (juce::Label::textColourId, isError ? red : mute);
-    status.setText (message, juce::dontSendNotification);
+    status = message;
+    statusIsError = isError;
+    statusTicks = isError ? 24 : 12;    // 6 s for errors, 3 s otherwise, at 4 ticks a second
+    repaint (lcd);
+}
+
+//==============================================================================
+int IRPaulEditor::slotAt (juce::Point<int> pos) const
+{
+    for (int s = 0; s < 2; ++s)
+        if (slots[(size_t) s]->getBounds().contains (pos))
+            return s;
+    return -1;
 }
 
 bool IRPaulEditor::isInterestedInFileDrag (const juce::StringArray& files)
@@ -330,8 +433,23 @@ bool IRPaulEditor::isInterestedInFileDrag (const juce::StringArray& files)
     return false;
 }
 
+void IRPaulEditor::fileDragMove (const juce::StringArray& files, int x, int y)
+{
+    const bool isFile = ! juce::File (files[0]).isDirectory();
+    const int over = isFile ? slotAt ({ x, y }) : -1;
+    for (int s = 0; s < 2; ++s)
+        slots[(size_t) s]->setDropHighlight (s == over);
+}
+
+void IRPaulEditor::fileDragExit (const juce::StringArray&)
+{
+    for (auto& s : slots)
+        s->setDropHighlight (false);
+}
+
 void IRPaulEditor::filesDropped (const juce::StringArray& files, int x, int y)
 {
+    fileDragExit (files);
     const juce::File first (files[0]);
 
     // A folder dropped anywhere joins the library.
@@ -340,17 +458,15 @@ void IRPaulEditor::filesDropped (const juce::StringArray& files, int x, int y)
         for (auto& f : files)
             if (juce::File (f).isDirectory())
                 library->addFolder (juce::File (f));
+        showStatus ("Added to the library", false);
         return;
     }
 
-    if (x < libraryWidth + 16)
+    const int slot = slotAt ({ x, y });
+    if (slot < 0)
     {
-        showStatus ("Drop a folder on the library, or drop an IR file on slot A or B.", false);
+        showStatus ("Drop an IR file on slot A or B, or a folder anywhere to add it to the library", false);
         return;
     }
-
-    // Dropping on the B row (or anything below the A row) loads B; otherwise A.
-    const int slot = y >= slots[1].load.getY() - 3 ? 1 : 0;
-    if (auto err = processor.loadSlot (slot, first); err.isNotEmpty())
-        showStatus (err, true);
+    loadFile (slot, first);
 }
