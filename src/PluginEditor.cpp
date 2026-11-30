@@ -11,6 +11,7 @@ namespace
 
 IRPaulEditor::IRPaulEditor (IRPaulProcessor& p)
     : AudioProcessorEditor (&p), processor (p), screen (p),
+      keepSetBalance (p.apvts, "levelMatch", "Keep set balance"),
       lowCut (p.apvts, "lowCut", "Low cut"), highCut (p.apvts, "highCut", "High cut"),
       body (p.apvts, "bell1Gain", "Body"), presence (p.apvts, "bell2Gain", "Presence"),
       mix (p.apvts, "mix", "Mix"), output (p.apvts, "output", "Output"),
@@ -29,6 +30,10 @@ IRPaulEditor::IRPaulEditor (IRPaulProcessor& p)
         slots[(size_t) s]->onClear = [this, s] { processor.clearSlot (s); };
         addAndMakeVisible (*slots[(size_t) s]);
     }
+
+    keepSetBalance.setTooltip ("Off: every IR is matched to the same loudness. "
+                               "On: B gets the same gain as A, so mics captured together keep their recorded balance.");
+    addAndMakeVisible (keepSetBalance);
 
     blend.setSliderStyle (juce::Slider::LinearHorizontal);
     blend.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
@@ -137,6 +142,7 @@ void IRPaulEditor::resized()
 
     // Slots and blend
     {
+        keepSetBalance.setBounds (slotsSection.reduced (18, 14).withHeight (24).removeFromRight (170).translated (0, -3).withHeight (28));
         auto r = inner (slotsSection);
         const int card = (r.getHeight() - 46) / 2;
         slots[0]->setBounds (r.removeFromTop (card));
@@ -290,12 +296,22 @@ void IRPaulEditor::refreshSlots()
             text << " · dies away by " << irpaul::formatMs (info.original.tailMs);
             if (std::abs (info.playedMs - info.original.lengthMs) > 0.05)
                 text << " · playing " << irpaul::formatMs (info.playedMs);
+            text << " · level " << (info.gainDb >= 0.0f ? "+" : "") << juce::String (info.gainDb, 1) << " dB";
+            if (info.fromSong)
+                text = "File missing: playing the copy saved in the song · " + text;
         }
+        else if (info.missingName.isNotEmpty())
+            text = "Couldn't find " + info.missingName + ", and the song has no copy of it";
         else
             text = "No IR loaded";
 
-        slots[(size_t) s]->setContents (f == juce::File() ? juce::String ("Empty") : f.getFileNameWithoutExtension(),
-                                        text, processor.getSlotWaveform (s), info.loaded);
+        juce::String name = "Empty";
+        if (f != juce::File())
+            name = f.getFileNameWithoutExtension();
+        else if (info.missingName.isNotEmpty())
+            name = "Missing file";
+
+        slots[(size_t) s]->setContents (name, text, processor.getSlotWaveform (s), info.loaded);
     }
     screen.refreshIR();
     results.updateContent();

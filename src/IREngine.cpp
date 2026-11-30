@@ -69,7 +69,7 @@ void IREngine::reset()
     updateFilters();
 }
 
-void IREngine::loadIR (int slot, juce::AudioBuffer<float>&& ir, double irSampleRate)
+void IREngine::loadIR (int slot, juce::AudioBuffer<float>&& ir, double irSampleRate, float gain)
 {
     jassert (slot >= 0 && slot < numSlots);
     jassert (ir.getNumChannels() == 1 && ir.getNumSamples() > 0);
@@ -82,8 +82,8 @@ void IREngine::loadIR (int slot, juce::AudioBuffer<float>&& ir, double irSampleR
     for (int i = 0; i < ir.getNumSamples(); ++i)
         energy += (double) ir.getSample (0, i) * ir.getSample (0, i);
 
-    if (energy > 0.0)
-        ir.applyGain ((float) (1.0 / std::sqrt (energy)));
+    ir.applyGain (gain);
+    energy *= (double) gain * gain;
 
     // No trimming: leading samples carry the timing that keeps a multi-mic set phase-aligned.
     conv[(size_t) slot].loadImpulseResponse (std::move (ir), irSampleRate,

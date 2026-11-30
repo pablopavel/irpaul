@@ -8,7 +8,8 @@ namespace ids
                        bell1Freq = "bell1Freq", bell1Gain = "bell1Gain", bell1Q = "bell1Q",
                        bell2Freq = "bell2Freq", bell2Gain = "bell2Gain", bell2Q = "bell2Q",
                        mix = "mix", output = "output",
-                       alignA = "alignA", alignB = "alignB", lengthA = "lengthA", lengthB = "lengthB";
+                       alignA = "alignA", alignB = "alignB", lengthA = "lengthA", lengthB = "lengthB",
+                       levelMatch = "levelMatch";
 }
 
 namespace
@@ -67,6 +68,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout IRPaulProcessor::createLayou
     layout.add (std::make_unique<B> (ID { ids::alignB, 1 }, "Align start B", true));
     layout.add (std::make_unique<F> (ID { ids::lengthA, 1 }, "Length A", logRange (10.0f, (float) irpaul::fullLengthMs), (float) irpaul::fullLengthMs, withText (len)));
     layout.add (std::make_unique<F> (ID { ids::lengthB, 1 }, "Length B", logRange (10.0f, (float) irpaul::fullLengthMs), (float) irpaul::fullLengthMs, withText (len)));
+    // Each IR: every IR is brought to the same loudness. Keep set balance: A and B get the same gain
+    // (worked out from A), so mics captured together keep the levels they were recorded at.
+    layout.add (std::make_unique<juce::AudioParameterChoice> (ID { ids::levelMatch, 1 }, "Level match",
+                                                               juce::StringArray { "Each IR", "Keep set balance" }, 0));
     return layout;
 }
 
@@ -76,13 +81,13 @@ IRPaulProcessor::IRPaulProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "IRPaul", createLayout())
 {
-    for (auto* id : { &ids::alignA, &ids::alignB, &ids::lengthA, &ids::lengthB })
+    for (auto* id : { &ids::alignA, &ids::alignB, &ids::lengthA, &ids::lengthB, &ids::levelMatch })
         apvts.addParameterListener (*id, this);
 }
 
 IRPaulProcessor::~IRPaulProcessor()
 {
-    for (auto* id : { &ids::alignA, &ids::alignB, &ids::lengthA, &ids::lengthB })
+    for (auto* id : { &ids::alignA, &ids::alignB, &ids::lengthA, &ids::lengthB, &ids::levelMatch })
         apvts.removeParameterListener (*id, this);
     cancelPendingUpdate();
 }
@@ -100,32 +105,54 @@ void IRPaulProcessor::handleAsyncUpdate()
     sendChangeMessage();
 }
 
-void IRPaulProcessor::pushSlotToEngine (int slot)
+bool IRPaulProcessor::shapedSlot (int slot, juce::AudioBuffer<float>& shaped, double& rate)
 {
     const bool align = apvts.getRawParameterValue (slot == 0 ? ids::alignA : ids::alignB)->load() > 0.5f;
     const double lengthMs = apvts.getRawParameterValue (slot == 0 ? ids::lengthA : ids::lengthB)->load();
 
+    const juce::ScopedLock sl (slotLock);
+    auto& r = raw[(size_t) slot];
+    if (r.buffer.getNumSamples() == 0)
+        return false;
+    shaped = irpaul::shapeIR (r.buffer, r.sampleRate, align, lengthMs);
+    rate = r.sampleRate;
+    r.playedMs = 1000.0 * shaped.getNumSamples() / rate;
+    return true;
+}
+
+bool IRPaulProcessor::keepsSetBalance() const
+{
+    return apvts.getRawParameterValue (ids::levelMatch)->load() > 0.5f;
+}
+
+void IRPaulProcessor::pushSlotToEngine (int slot)
+{
     juce::AudioBuffer<float> shaped;
     double rate = 0.0;
+    if (! shapedSlot (slot, shaped, rate))
+        return;
+
+    // Each IR is brought to the same loudness, unless the set's balance is kept: then slot B gets
+    // slot A's gain, so the difference in level between them stays as it was recorded.
+    float gain = irpaul::loudnessGain (shaped, rate);
+    if (slot == 1 && keepsSetBalance())
     {
-        const juce::ScopedLock sl (slotLock);
-        auto& r = raw[(size_t) slot];
-        if (r.buffer.getNumSamples() == 0)
-            return;
-        shaped = irpaul::shapeIR (r.buffer, r.sampleRate, align, lengthMs);
-        rate = r.sampleRate;
-        r.playedMs = 1000.0 * shaped.getNumSamples() / rate;
+        juce::AudioBuffer<float> reference;
+        double referenceRate = 0.0;
+        if (shapedSlot (0, reference, referenceRate))
+            gain = irpaul::loudnessGain (reference, referenceRate);
     }
 
-    auto spectrum = irpaul::irSpectrum (shaped, rate, irpaul::responseFrequencies());
+    auto spectrum = irpaul::irSpectrum (shaped, rate, irpaul::responseFrequencies(), gain);
     const int previewSamples = juce::jmin (shaped.getNumSamples(), (int) std::ceil (0.01 * rate));
     std::vector<float> waveform (shaped.getReadPointer (0), shaped.getReadPointer (0) + previewSamples);
     {
         const juce::ScopedLock sl (slotLock);
         raw[(size_t) slot].spectrum = std::move (spectrum);
         raw[(size_t) slot].waveform = std::move (waveform);
+        raw[(size_t) slot].gainDb = juce::Decibels::gainToDecibels (gain);
     }
-    engine.loadIR (slot, std::move (shaped), rate);
+    engine.loadIR (slot, std::move (shaped), rate, gain);
 }
 
 irpaul::Spectrum IRPaulProcessor::getSlotSpectrum (int slot) const
@@ -144,7 +171,7 @@ IRPaulProcessor::SlotInfo IRPaulProcessor::getSlotInfo (int slot) const
 {
     const juce::ScopedLock sl (slotLock);
     const auto& r = raw[(size_t) slot];
-    return { r.buffer.getNumSamples() > 0, r.info, r.playedMs };
+    return { r.buffer.getNumSamples() > 0, r.info, r.playedMs, r.gainDb, r.fromSong, r.missingName };
 }
 
 bool IRPaulProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -239,27 +266,39 @@ juce::String IRPaulProcessor::loadSlot (int slot, const juce::File& file)
     if (! ir.ok())
         return ir.error;
 
+    setSlot (slot, std::move (ir.buffer), ir.sampleRate, file, false);
+    return {};
+}
+
+void IRPaulProcessor::setSlot (int slot, juce::AudioBuffer<float>&& buffer, double rate, const juce::File& file, bool fromSong)
+{
     {
         const juce::ScopedLock sl (slotLock);
         slotFiles[(size_t) slot] = file;
         auto& r = raw[(size_t) slot];
-        r.info = irpaul::analyseIR (ir.buffer, ir.sampleRate);
-        r.buffer = std::move (ir.buffer);
-        r.sampleRate = ir.sampleRate;
+        r = RawIR();
+        r.info = irpaul::analyseIR (buffer, rate);
+        r.buffer = std::move (buffer);
+        r.sampleRate = rate;
+        r.fromSong = fromSong;
     }
     pushSlotToEngine (slot);
+    if (slot == 0 && keepsSetBalance())
+        pushSlotToEngine (1);    // B takes its gain from A
     sendChangeMessage();
-    return {};
 }
 
-void IRPaulProcessor::clearSlot (int slot)
+void IRPaulProcessor::clearSlot (int slot, const juce::String& missingName)
 {
     engine.clearIR (slot);
     {
         const juce::ScopedLock sl (slotLock);
         slotFiles[(size_t) slot] = juce::File();
         raw[(size_t) slot] = RawIR();
+        raw[(size_t) slot].missingName = missingName;
     }
+    if (slot == 0 && keepsSetBalance())
+        pushSlotToEngine (1);
     sendChangeMessage();
 }
 
@@ -269,11 +308,53 @@ juce::File IRPaulProcessor::getSlotFile (int slot) const
     return slotFiles[(size_t) slot];
 }
 
+namespace
+{
+    // IR audio is saved in the song as a 32-bit float WAV, base64-encoded, so it comes back exactly.
+    juce::String encodeIR (const juce::AudioBuffer<float>& buffer, double rate)
+    {
+        juce::MemoryBlock block;
+        {
+            std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::MemoryOutputStream> (block, false);
+            juce::WavAudioFormat wav;
+            auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions {}.withSampleRate (rate)
+                                                                                    .withNumChannels (1)
+                                                                                    .withBitsPerSample (32)
+                                                                                    .withSampleFormat (juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+            if (writer == nullptr || ! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
+                return {};
+        }
+        return block.toBase64Encoding();
+    }
+
+    bool decodeIR (const juce::String& text, juce::AudioBuffer<float>& buffer, double& rate)
+    {
+        juce::MemoryBlock block;
+        if (text.isEmpty() || ! block.fromBase64Encoding (text))
+            return false;
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (new juce::MemoryInputStream (block, false), true));
+        if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+            return false;
+        buffer.setSize (1, (int) reader->lengthInSamples);
+        rate = reader->sampleRate;
+        return reader->read (&buffer, 0, buffer.getNumSamples(), 0, true, false);
+    }
+
+    const char* pathKey (int slot)  { return slot == 0 ? "slotA" : "slotB"; }
+    const char* audioKey (int slot) { return slot == 0 ? "slotAAudio" : "slotBAudio"; }
+}
+
 void IRPaulProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
-    state.setProperty ("slotA", getSlotFile (0).getFullPathName(), nullptr);
-    state.setProperty ("slotB", getSlotFile (1).getFullPathName(), nullptr);
+    for (int s = 0; s < irpaul::IREngine::numSlots; ++s)
+    {
+        const juce::ScopedLock sl (slotLock);
+        state.setProperty (pathKey (s), slotFiles[(size_t) s].getFullPathName(), nullptr);
+        const auto& r = raw[(size_t) s];
+        state.setProperty (audioKey (s), r.buffer.getNumSamples() > 0 ? encodeIR (r.buffer, r.sampleRate) : juce::String(), nullptr);
+    }
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -285,15 +366,28 @@ void IRPaulProcessor::setStateInformation (const void* data, int sizeInBytes)
         return;
 
     auto state = juce::ValueTree::fromXml (*xml);
+    juce::String paths[2], audio[2];
+    for (int s = 0; s < irpaul::IREngine::numSlots; ++s)
+    {
+        paths[s] = state.getProperty (pathKey (s)).toString();
+        audio[s] = state.getProperty (audioKey (s)).toString();
+        state.removeProperty (audioKey (s), nullptr);    // keep the big audio out of the live parameter state
+    }
     apvts.replaceState (state);
 
     for (int s = 0; s < irpaul::IREngine::numSlots; ++s)
     {
-        const juce::String path = state.getProperty (s == 0 ? "slotA" : "slotB").toString();
-        if (path.isNotEmpty() && juce::File::isAbsolutePath (path) && juce::File (path).existsAsFile())
-            loadSlot (s, juce::File (path));
+        const juce::File file = paths[s].isNotEmpty() && juce::File::isAbsolutePath (paths[s]) ? juce::File (paths[s]) : juce::File();
+
+        // The copy saved in the song wins, so the song sounds as it did even if the file has changed.
+        juce::AudioBuffer<float> saved;
+        double rate = 0.0;
+        if (decodeIR (audio[s], saved, rate))
+            setSlot (s, std::move (saved), rate, file, ! file.existsAsFile());
+        else if (file.existsAsFile() && loadSlot (s, file).isEmpty())
+            continue;
         else
-            clearSlot (s);
+            clearSlot (s, paths[s].isNotEmpty() ? juce::File (paths[s]).getFileName() : juce::String());
     }
 }
 

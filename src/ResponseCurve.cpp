@@ -17,7 +17,50 @@ const std::vector<double>& responseFrequencies()
     return hz;
 }
 
-Spectrum irSpectrum (const juce::AudioBuffer<float>& ir, double irSampleRate, const std::vector<double>& hz)
+float energyGain (const juce::AudioBuffer<float>& ir)
+{
+    double energy = 0.0;
+    for (int i = 0; ir.getNumChannels() > 0 && i < ir.getNumSamples(); ++i)
+        energy += (double) ir.getSample (0, i) * ir.getSample (0, i);
+    return energy > 0.0 ? (float) (1.0 / std::sqrt (energy)) : 0.0f;
+}
+
+float loudnessGain (const juce::AudioBuffer<float>& ir, double irSampleRate)
+{
+    // Pink noise has equal power per octave, so averaging over log-spaced frequencies weights it right.
+    static const std::vector<double> hz = logFrequencies (256, 20.0, 20000.0);
+
+    // K-weighting (ITU-R BS.1770): a +4 dB shelf above about 1.7 kHz and a gentle high pass near
+    // 38 Hz. Designed at a high rate so the digital filters match the analogue curve up to 20 kHz.
+    static const std::vector<double> weight = [] {
+        constexpr double rate = 192000.0;
+        using C = juce::dsp::IIR::Coefficients<double>;
+        const auto shelf = C::makeHighShelf (rate, 1681.974450955533, 0.7071752369554196,
+                                             juce::Decibels::decibelsToGain (3.999843853973347));
+        const auto highPass = C::makeHighPass (rate, 38.13547087602444, 0.5003270373238773);
+        std::vector<double> w (hz.size());
+        for (size_t i = 0; i < hz.size(); ++i)
+        {
+            const double m = shelf->getMagnitudeForFrequency (hz[i], rate) * highPass->getMagnitudeForFrequency (hz[i], rate);
+            w[i] = m * m;
+        }
+        return w;
+    }();
+
+    const auto response = irSpectrum (ir, irSampleRate, hz, 1.0);
+    if (response.empty())
+        return 0.0f;
+
+    double heard = 0.0, reference = 0.0;
+    for (size_t i = 0; i < hz.size(); ++i)
+    {
+        heard += std::norm (response[i]) * weight[i];
+        reference += weight[i];
+    }
+    return heard > 0.0 ? (float) std::sqrt (reference / heard) : 0.0f;
+}
+
+Spectrum irSpectrum (const juce::AudioBuffer<float>& ir, double irSampleRate, const std::vector<double>& hz, double gain)
 {
     const int len = ir.getNumSamples();
     if (len == 0 || ir.getNumChannels() == 0 || irSampleRate <= 0.0)
@@ -42,7 +85,7 @@ Spectrum irSpectrum (const juce::AudioBuffer<float>& ir, double irSampleRate, co
     std::copy (x, x + len, data.begin());
     juce::dsp::FFT (order).performRealOnlyForwardTransform (data.data(), true);
 
-    const double scale = 1.0 / std::sqrt (energy);
+    const double scale = gain;
     Spectrum out (hz.size());
     for (size_t i = 0; i < hz.size(); ++i)
     {

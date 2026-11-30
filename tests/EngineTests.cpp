@@ -77,7 +77,7 @@ struct Rig
     // Feeds silence until each newly loaded IR is in use and its 50 ms crossfade has finished.
     void load (int slot, const std::vector<float>& h, double rate = sr, int expectedSize = -1)
     {
-        engine.loadIR (slot, toBuffer (h), rate);
+        engine.loadIR (slot, toBuffer (h), rate, energyGain (toBuffer (h)));
         const int want = expectedSize > 0 ? expectedSize : (int) h.size();
         std::vector<float> z (block, 0.0f), l (block), r (block);
         for (int tries = 0; tries < 2000 && std::abs (engine.currentIRSize (slot) - want) > 2; ++tries)
@@ -376,7 +376,7 @@ int main()
         const auto out = rig.run (click).first;
 
         const auto hz = logFrequencies (48, 40.0, 18000.0);
-        const auto ir = blendedIRDb (irSpectrum (toBuffer (irA), sr, hz), irSpectrum (toBuffer (irB), sr, hz), rig.params, hz, 0.0);
+        const auto ir = blendedIRDb (irSpectrum (toBuffer (irA), sr, hz, energyGain (toBuffer (irA))), irSpectrum (toBuffer (irB), sr, hz, energyGain (toBuffer (irB))), rig.params, hz, 0.0);
         const auto eq = eqResponseDb (rig.params, sr, hz);
 
         double peak = -1e9, worst = 0.0, worstHz = 0.0;
@@ -399,7 +399,7 @@ int main()
         const auto u = unitEnergy (h);
 
         const auto hz = logFrequencies (30, 30.0, 20000.0);
-        const auto got = blendedIRDb (irSpectrum (toBuffer (h), rate, hz), {}, EngineParams {}, hz, 0.0);
+        const auto got = blendedIRDb (irSpectrum (toBuffer (h), rate, hz, energyGain (toBuffer (h))), {}, EngineParams {}, hz, 0.0);
         double worst = 0.0;
         for (size_t i = 0; i < hz.size(); ++i)
         {
@@ -418,15 +418,15 @@ int main()
     test ("smoothing keeps a flat response flat and an empty slot silent", [&] {
         std::vector<float> impulse (64, 0.0f); impulse[5] = 0.3f;
         const auto& hz = responseFrequencies();
-        const auto flat = blendedIRDb (irSpectrum (toBuffer (impulse), sr, hz), {}, EngineParams {}, hz, 1.0 / 6.0);
+        const auto flat = blendedIRDb (irSpectrum (toBuffer (impulse), sr, hz, energyGain (toBuffer (impulse))), {}, EngineParams {}, hz, 1.0 / 6.0);
         float worst = 0.0f;
         for (size_t i = 0; i < hz.size() && hz[i] < sr * 0.5; ++i) worst = std::max (worst, std::abs (flat[i]));
         CHECK (worst < 0.01f, "flat response wanders by %.3f dB", worst);
 
         EngineParams allB; allB.blend = 1.0f;                // slot A loaded, blend all the way to empty B
-        const auto silent = blendedIRDb (irSpectrum (toBuffer (impulse), sr, hz), {}, allB, hz, 1.0 / 6.0);
+        const auto silent = blendedIRDb (irSpectrum (toBuffer (impulse), sr, hz, energyGain (toBuffer (impulse))), {}, allB, hz, 1.0 / 6.0);
         CHECK (silent[100] < -150.0f, "expected silence, got %.1f dB", silent[100]);
-        CHECK (irSpectrum (toBuffer (std::vector<float> (32, 0.0f)), sr, hz).empty(), "silent IR gave a spectrum");
+        CHECK (irSpectrum (toBuffer (std::vector<float> (32, 0.0f)), sr, hz, 1.0).empty(), "silent IR gave a spectrum");
     });
 
     // ---- Capture ----

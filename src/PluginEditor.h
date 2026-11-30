@@ -58,6 +58,7 @@ private:
     ResponseScreen screen;
     faceplate::SpeakerView speaker;
     std::array<std::unique_ptr<faceplate::SlotCard>, 2> slots;
+    faceplate::ParamToggle keepSetBalance;
     juce::Slider blend;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> blendAttachment;
     faceplate::Knob lowCut, highCut, body, presence, mix, output;

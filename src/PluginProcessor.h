@@ -43,11 +43,22 @@ public:
     /** Loads an IR file into slot 0 (A) or 1 (B). Safe to call from the message thread.
         Returns an empty string on success, or a plain-language error. */
     juce::String loadSlot (int slot, const juce::File& file);
-    void clearSlot (int slot);
+
+    /** Empties a slot. `missingName` is the file a song asked for but which couldn't be found. */
+    void clearSlot (int slot, const juce::String& missingName = {});
     juce::File getSlotFile (int slot) const;
 
-    /** Analysis of the IR as loaded from disk, and how long it is after Align and Length. */
-    struct SlotInfo { bool loaded = false; irpaul::IRInfo original; double playedMs = 0.0; };
+    /** Analysis of the IR as loaded, how long it plays after Align and Length, the gain level
+        matching gave it, and where it came from when a song was opened. */
+    struct SlotInfo
+    {
+        bool loaded = false;
+        irpaul::IRInfo original;
+        double playedMs = 0.0;
+        float gainDb = 0.0f;
+        bool fromSong = false;        // the file is missing, so the copy saved in the song is playing
+        juce::String missingName;     // the song's IR file is missing and the song had no copy of it
+    };
     SlotInfo getSlotInfo (int slot) const;
 
     /** Response of a slot's IR as the engine plays it (after Align and Length, at unit energy),
@@ -75,8 +86,12 @@ private:
     void parameterChanged (const juce::String& id, float) override;
     void handleAsyncUpdate() override;
     void pushSlotToEngine (int slot);
+    void setSlot (int slot, juce::AudioBuffer<float>&& buffer, double rate, const juce::File& file, bool fromSong);
+    bool shapedSlot (int slot, juce::AudioBuffer<float>& shaped, double& rate);
+    bool keepsSetBalance() const;
 
-    struct RawIR { juce::AudioBuffer<float> buffer; double sampleRate = 0.0; irpaul::IRInfo info; double playedMs = 0.0; irpaul::Spectrum spectrum; std::vector<float> waveform; };
+    struct RawIR { juce::AudioBuffer<float> buffer; double sampleRate = 0.0; irpaul::IRInfo info; double playedMs = 0.0; irpaul::Spectrum spectrum; std::vector<float> waveform; float gainDb = 0.0f;
+                   bool fromSong = false; juce::String missingName; };
     std::atomic<float> outputPeak { 0.0f };
     std::array<RawIR, irpaul::IREngine::numSlots> raw;
 

@@ -259,10 +259,10 @@ void SlotCard::resized()
     length.setBounds (knobs);
     r.removeFromRight (8);
 
-    tagArea = r.removeFromTop (30).toFloat();
+    tagArea = r.removeFromTop (44).toFloat();
     textArea = tagArea.withTrimmedLeft (40.0f);
-    tagArea = tagArea.withWidth (30.0f);
-    r.removeFromTop (8);
+    tagArea = tagArea.withWidth (30.0f).withHeight (30.0f);
+    r.removeFromTop (6);
     waveArea = r.toFloat();
 
     const int w = (buttons.getWidth() - 3 * 6) / 4;
@@ -306,7 +306,7 @@ void SlotCard::paint (juce::Graphics& g)
     g.drawText (name, text.removeFromTop (16.0f), juce::Justification::centredLeft, true);
     g.setColour (colour::mute);
     g.setFont (bodyFont (12.5f));
-    g.drawText (info, text, juce::Justification::centredLeft, true);
+    g.drawFittedText (info, text.toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
 
     // The first milliseconds of the IR as it plays.
     paintWell (g, waveArea);

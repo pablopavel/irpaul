@@ -124,6 +124,32 @@ if(IRPAUL_BUILD_TESTS)
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
+    # Drives the processor directly: level matching and songs that reopen with their IRs.
+    juce_add_console_app(IRPaulProcessorChecks PRODUCT_NAME "IRPaulProcessorChecks")
+    target_sources(IRPaulProcessorChecks PRIVATE
+        ${IRPAUL_ENGINE_SOURCES}
+        src/LibraryStore.cpp
+        src/PluginProcessor.cpp
+        src/PluginEditor.cpp
+        src/ResponseScreen.cpp
+        src/FaceplateLook.cpp
+        src/FaceplateControls.cpp
+        tests/ProcessorChecks.cpp)
+    target_include_directories(IRPaulProcessorChecks PRIVATE src)
+    target_compile_definitions(IRPaulProcessorChecks PRIVATE
+        JucePlugin_Name="IRPaul"
+        JucePlugin_VersionString="${PROJECT_VERSION}"
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0)
+    target_link_libraries(IRPaulProcessorChecks
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_dsp
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+    add_test(NAME processor-checks COMMAND IRPaulProcessorChecks)
+
     add_test(NAME editor-snapshot
              COMMAND IRPaulEditorSnapshot "${CMAKE_BINARY_DIR}/editor-snapshot.png")
     add_test(NAME plugin-load

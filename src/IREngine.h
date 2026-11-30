@@ -62,9 +62,9 @@ public:
     /** Processes n samples. `in` may point at the same memory as outL. */
     void process (const float* in, float* outL, float* outR, int n);
 
-    /** Loads a mono IR at its own sample rate. The engine resamples it to the session rate
-        and scales it to unit energy so IRs from different sources sit at similar levels. */
-    void loadIR (int slot, juce::AudioBuffer<float>&& ir, double irSampleRate);
+    /** Loads a mono IR at its own sample rate, scaled by `gain`. The engine resamples it to the
+        session rate. The caller picks the gain (see loudnessGain) so IRs sit at similar levels. */
+    void loadIR (int slot, juce::AudioBuffer<float>&& ir, double irSampleRate, float gain);
     void clearIR (int slot);
 
     bool hasIR (int slot) const { return loaded[(size_t) slot].load(); }
