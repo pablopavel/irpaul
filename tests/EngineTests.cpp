@@ -1,0 +1,265 @@
+// IRPaul engine tests. Each test feeds a known signal through IREngine and compares the
+// result with a direct, sample-by-sample calculation of what the output should be.
+
+#include "IREngine.h"
+#include "IRFile.h"
+
+#include <cstdio>
+#include <functional>
+#include <vector>
+
+using namespace irpaul;
+
+namespace
+{
+int failures = 0;
+
+#define CHECK(cond, ...) do { if (! (cond)) { ++failures; std::printf ("    FAIL line %d: ", __LINE__); std::printf (__VA_ARGS__); std::printf ("\n"); } } while (0)
+
+constexpr double sr = 48000.0;
+constexpr int block = 256;
+
+std::vector<float> noise (int n, juce::uint32 seed)
+{
+    juce::Random r ((juce::int64) seed);
+    std::vector<float> v ((size_t) n);
+    for (auto& x : v) x = r.nextFloat() * 2.0f - 1.0f;
+    return v;
+}
+
+std::vector<float> sine (int n, double hz, float amp = 0.5f)
+{
+    std::vector<float> v ((size_t) n);
+    for (int i = 0; i < n; ++i) v[(size_t) i] = amp * (float) std::sin (2.0 * juce::MathConstants<double>::pi * hz * i / sr);
+    return v;
+}
+
+std::vector<float> convolveDirect (const std::vector<float>& x, const std::vector<float>& h)
+{
+    std::vector<float> y (x.size(), 0.0f);
+    for (size_t n = 0; n < x.size(); ++n)
+    {
+        double acc = 0.0;
+        for (size_t k = 0; k < h.size() && k <= n; ++k) acc += (double) h[k] * x[n - k];
+        y[n] = (float) acc;
+    }
+    return y;
+}
+
+std::vector<float> unitEnergy (std::vector<float> h)
+{
+    double e = 0.0;
+    for (auto v : h) e += (double) v * v;
+    for (auto& v : h) v = (float) (v / std::sqrt (e));
+    return h;
+}
+
+juce::AudioBuffer<float> toBuffer (const std::vector<float>& v)
+{
+    juce::AudioBuffer<float> b (1, (int) v.size());
+    for (size_t i = 0; i < v.size(); ++i) b.setSample (0, (int) i, v[i]);
+    return b;
+}
+
+struct Rig
+{
+    IREngine engine;
+    EngineParams params;
+
+    Rig() { engine.setParams (params); engine.prepare (sr, block); }
+
+    void set (std::function<void (EngineParams&)> f) { f (params); engine.setParams (params); engine.reset(); }
+
+    // Feeds silence until each newly loaded IR is in use and its 50 ms crossfade has finished.
+    void load (int slot, const std::vector<float>& h, double rate = sr, int expectedSize = -1)
+    {
+        engine.loadIR (slot, toBuffer (h), rate);
+        const int want = expectedSize > 0 ? expectedSize : (int) h.size();
+        std::vector<float> z (block, 0.0f), l (block), r (block);
+        for (int tries = 0; tries < 2000 && std::abs (engine.currentIRSize (slot) - want) > 2; ++tries)
+        {
+            engine.process (z.data(), l.data(), r.data(), block);
+            juce::Thread::sleep (1);
+        }
+        for (int i = 0; i < (int) (0.2 * sr) / block; ++i)
+            engine.process (z.data(), l.data(), r.data(), block);
+        engine.reset();
+    }
+
+    std::pair<std::vector<float>, std::vector<float>> run (const std::vector<float>& x)
+    {
+        std::vector<float> l (x.size()), r (x.size());
+        for (size_t s = 0; s < x.size(); s += block)
+        {
+            const int n = (int) std::min ((size_t) block, x.size() - s);
+            engine.process (x.data() + s, l.data() + s, r.data() + s, n);
+        }
+        return { l, r };
+    }
+};
+
+float maxError (const std::vector<float>& a, const std::vector<float>& b, size_t from = 0)
+{
+    float m = 0.0f;
+    for (size_t i = from; i < std::min (a.size(), b.size()); ++i) m = std::max (m, std::abs (a[i] - b[i]));
+    return m;
+}
+
+float rms (const std::vector<float>& v, size_t from)
+{
+    double a = 0.0;
+    for (size_t i = from; i < v.size(); ++i) a += (double) v[i] * v[i];
+    return (float) std::sqrt (a / (double) (v.size() - from));
+}
+
+void test (const char* name, std::function<void()> body)
+{
+    const int before = failures;
+    body();
+    std::printf ("%s %s\n", failures == before ? "ok  " : "FAIL", name);
+}
+} // namespace
+
+int main()
+{
+    const auto x = noise (24000, 1);
+    const auto cab = noise (2400, 7);           // a 50 ms noise burst stands in for a cab IR
+    std::vector<float> cabIR (cab.size());
+    for (size_t i = 0; i < cab.size(); ++i) cabIR[i] = cab[i] * (float) std::exp (-(double) i / 300.0);
+
+    test ("matches direct convolution with zero latency", [&] {
+        Rig rig; rig.load (0, cabIR);
+        auto [l, r] = rig.run (x);
+        const auto want = convolveDirect (x, unitEnergy (cabIR));
+        CHECK (maxError (l, want) < 1e-3f, "left max error %g", maxError (l, want));
+        CHECK (maxError (r, want) < 1e-3f, "right max error %g", maxError (r, want));
+    });
+
+    test ("passes the DI through when no IR is loaded", [&] {
+        Rig rig;
+        auto [l, r] = rig.run (x);
+        CHECK (maxError (l, x) < 1e-6f && maxError (r, x) < 1e-6f, "error %g", maxError (l, x));
+    });
+
+    test ("blend mixes slot A and slot B linearly", [&] {
+        std::vector<float> impulse (64, 0.0f), delayed (64, 0.0f);
+        impulse[0] = 1.0f; delayed[10] = 1.0f;
+        Rig rig; rig.set ([] (auto& p) { p.blend = 0.5f; });
+        rig.load (0, impulse); rig.load (1, delayed);
+        auto [l, r] = rig.run (x);
+        std::vector<float> want (x.size());
+        for (size_t i = 0; i < x.size(); ++i) want[i] = 0.5f * x[i] + (i >= 10 ? 0.5f * x[i - 10] : 0.0f);
+        CHECK (maxError (l, want) < 1e-4f, "error %g", maxError (l, want));
+    });
+
+    test ("phase flip inverts the slot", [&] {
+        std::vector<float> impulse (64, 0.0f); impulse[0] = 1.0f;
+        Rig rig; rig.set ([] (auto& p) { p.blend = 1.0f; p.phaseB = true; });
+        rig.load (1, impulse);
+        auto [l, r] = rig.run (x);
+        std::vector<float> want (x.size());
+        for (size_t i = 0; i < x.size(); ++i) want[i] = -x[i];
+        CHECK (maxError (l, want) < 1e-4f, "error %g", maxError (l, want));
+    });
+
+    test ("hard-left pan silences the right channel", [&] {
+        Rig rig; rig.set ([] (auto& p) { p.panA = -1.0f; });
+        rig.load (0, cabIR);
+        auto [l, r] = rig.run (x);
+        CHECK (rms (r, 0) < 1e-6f, "right rms %g", rms (r, 0));
+        CHECK (rms (l, 0) > 0.1f, "left rms %g", rms (l, 0));
+    });
+
+    test ("mix at 0 returns the dry DI", [&] {
+        Rig rig; rig.set ([] (auto& p) { p.mix = 0.0f; });
+        rig.load (0, cabIR);
+        auto [l, r] = rig.run (x);
+        CHECK (maxError (l, x) < 1e-5f, "error %g", maxError (l, x));
+    });
+
+    test ("output gain of -6 dB halves the level", [&] {
+        std::vector<float> impulse (64, 0.0f); impulse[0] = 1.0f;
+        Rig rig; rig.set ([] (auto& p) { p.outputDb = -6.0206f; });
+        rig.load (0, impulse);
+        auto [l, r] = rig.run (x);
+        std::vector<float> want (x.size());
+        for (size_t i = 0; i < x.size(); ++i) want[i] = 0.5f * x[i];
+        CHECK (maxError (l, want) < 1e-4f, "error %g", maxError (l, want));
+    });
+
+    test ("low cut at 200 Hz removes 50 Hz and keeps 1 kHz", [&] {
+        std::vector<float> impulse (64, 0.0f); impulse[0] = 1.0f;
+        for (double hz : { 50.0, 1000.0 })
+        {
+            Rig rig; rig.set ([] (auto& p) { p.lowCutHz = 200.0f; });
+            rig.load (0, impulse);
+            const auto in = sine (48000, hz);
+            auto [l, r] = rig.run (in);
+            const float db = juce::Decibels::gainToDecibels (rms (l, 24000) / rms (in, 24000));
+            if (hz < 100.0) CHECK (db < -20.0f, "50 Hz only down %.1f dB", db);
+            else            CHECK (std::abs (db) < 0.5f, "1 kHz changed by %.2f dB", db);
+        }
+    });
+
+    test ("high cut at 5 kHz removes 15 kHz", [&] {
+        std::vector<float> impulse (64, 0.0f); impulse[0] = 1.0f;
+        Rig rig; rig.set ([] (auto& p) { p.highCutHz = 5000.0f; });
+        rig.load (0, impulse);
+        const auto in = sine (48000, 15000.0);
+        auto [l, r] = rig.run (in);
+        const float db = juce::Decibels::gainToDecibels (rms (l, 24000) / rms (in, 24000));
+        CHECK (db < -15.0f, "15 kHz only down %.1f dB", db);
+    });
+
+    test ("presence bell adds +6 dB at its centre", [&] {
+        std::vector<float> impulse (64, 0.0f); impulse[0] = 1.0f;
+        Rig rig; rig.set ([] (auto& p) { p.bell2Hz = 3000.0f; p.bell2Db = 6.0f; p.bell2Q = 1.0f; });
+        rig.load (0, impulse);
+        const auto in = sine (48000, 3000.0);
+        auto [l, r] = rig.run (in);
+        const float db = juce::Decibels::gainToDecibels (rms (l, 24000) / rms (in, 24000));
+        CHECK (std::abs (db - 6.0f) < 0.2f, "gain was %.2f dB", db);
+    });
+
+    test ("IR recorded at 96 kHz is resampled to the session", [&] {
+        // A short decaying 1 kHz burst at 96 kHz; at 48 kHz the engine should still pass
+        // a 1 kHz tone at about the same gain as the same burst built at 48 kHz.
+        auto burst = [] (double rate) {
+            std::vector<float> h ((size_t) (0.02 * rate));
+            for (size_t i = 0; i < h.size(); ++i)
+                h[i] = (float) (std::exp (-(double) i / (0.003 * rate)) * std::cos (2.0 * juce::MathConstants<double>::pi * 1000.0 * i / rate));
+            return h;
+        };
+        const auto in = sine (48000, 1000.0);
+        Rig native; native.load (0, burst (sr));
+        Rig resampled; resampled.load (0, burst (96000.0), 96000.0, (int) (0.02 * sr));
+        const float a = rms (native.run (in).first, 24000), b = rms (resampled.run (in).first, 24000);
+        const float diff = juce::Decibels::gainToDecibels (b / a);
+        CHECK (std::isfinite (diff) && std::abs (diff) < 3.5f, "difference %.2f dB", diff);
+    });
+
+    test ("reads a stereo WAV as mono at its own rate", [&] {
+        auto file = juce::File::createTempFile (".wav");
+        {
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> out (file.createOutputStream().release());
+            auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (44100.0)
+                                                                                     .withNumChannels (2)
+                                                                                     .withBitsPerSample (24));
+            juce::AudioBuffer<float> b (2, 100);
+            b.clear(); b.setSample (0, 0, 0.5f); b.setSample (1, 0, 0.25f);
+            CHECK (writer != nullptr, "could not create writer");
+            if (writer) writer->writeFromAudioSampleBuffer (b, 0, 100);
+        }
+        const auto ir = readIRFile (file);
+        CHECK (ir.ok(), "error: %s", ir.error.toRawUTF8());
+        CHECK (ir.buffer.getNumChannels() == 1 && ir.buffer.getNumSamples() == 100, "shape %dx%d", ir.buffer.getNumChannels(), ir.buffer.getNumSamples());
+        CHECK (std::abs (ir.buffer.getSample (0, 0) - 0.375f) < 1e-3f, "first sample %g", ir.buffer.getSample (0, 0));
+        CHECK (std::abs (ir.sampleRate - 44100.0) < 1e-6, "rate %g", ir.sampleRate);
+        CHECK (! readIRFile (juce::File::getCurrentWorkingDirectory().getChildFile ("missing.wav")).ok(), "missing file loaded");
+        file.deleteFile();
+    });
+
+    std::printf ("\n%s: %d failure(s)\n", failures == 0 ? "PASSED" : "FAILED", failures);
+    return failures == 0 ? 0 : 1;
+}
