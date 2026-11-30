@@ -25,8 +25,11 @@ Work happens on the `v1-engine` branch. `main` holds only the initial commit unt
 | `src/IRLibrary.*` | Folder scan, search and pack filter. A folder with IR files directly inside is one pack; a folder of only subfolders is one pack per subfolder. |
 | `src/LibraryStore.*` | Library shared by every instance (`SharedResourcePointer`). Folders are saved in `%APPDATA%\IRPaul\IRPaul.settings` or `~/.config/IRPaul/IRPaul.settings`. Background scan thread. |
 | `src/PluginProcessor.*` | Parameters (APVTS), state (parameters plus slot file paths), raw IRs kept in memory so Align and Length reshape without re-reading the file. |
-| `src/PluginEditor.*` | Placeholder UI: library panel on the left, slots and a generic parameter editor on the right. |
-| `tests/EngineTests.cpp` | 17 tests, each against a direct calculation. Run on every build. |
+| `src/ResponseCurve.*` | Maths for the response screen, with no UI code: `irSpectrum` (FFT of an IR at unit energy, interpolated onto a log grid), `eqResponseDb` (uses `makeFilters`, the same coefficients the engine uses) and `blendedIRDb` (blend and polarity as the engine applies them, 1/6-octave smoothing). |
+| `src/ResponseScreen.*` | The LCD-style response screen: dashed IR curve, solid curve after EQ, and handles L, H, 1 and 2. Dragging, scrolling and double-clicking go through `ParameterAttachment` gestures, so hosts can record automation. |
+| `src/PluginEditor.*` | Placeholder UI: library panel on the left; response screen, slots and a generic parameter editor on the right. |
+| `tests/EngineTests.cpp` | 20 tests, each against a direct calculation. One checks that the response screen's curve matches the engine's real output to within 0.1 dB. Run on every build. |
+| `tests/EditorSnapshot.cpp` | Builds the processor and editor directly, loads a synthetic IR and saves `build/editor-snapshot.png`. Look at it after UI changes. |
 | `tests/PluginLoadCheck.cpp` | Loads the built VST3 the way a DAW does: scan, instance, audio, state, editor. |
 
 ## Build and test
@@ -34,7 +37,7 @@ Work happens on the `v1-engine` branch. `main` holds only the initial commit unt
 Windows (Visual Studio 2022 or newer):
 ```
 cmake -B build -A x64
-cmake --build build --config Release --target IRPaul_VST3 IRPaulTests IRPaulLoadCheck
+cmake --build build --config Release --target IRPaul_VST3 IRPaulTests IRPaulLoadCheck IRPaulEditorSnapshot
 ctest --test-dir build -C Release --output-on-failure
 ```
 The VST3 lands in `build\IRPaul_artefacts\Release\VST3\IRPaul.vst3`. To install it, copy that whole folder to `C:\Program Files\Common Files\VST3\` with Reason closed.
@@ -43,7 +46,7 @@ Linux: install the packages listed in `.github/workflows/build.yml`, then use `-
 
 GitHub Actions builds and tests Windows and Linux on every push, and uploads `IRPaul-windows-vst3` and `IRPaul-windows-standalone`.
 
-Run the tests and the load check before every push. If you change audio behaviour, add a test that compares against a direct calculation.
+Run the tests, the load check and the editor snapshot before every push. If you change audio behaviour, add a test that compares against a direct calculation.
 
 ## Solved: Reason didn't show the library build
 
@@ -55,7 +58,7 @@ Run the tests and the load check before every push. If you change audio behaviou
 ## Roadmap
 
 1. ~~Fix the Reason problem.~~ Done.
-2. Response screen with draggable EQ points, as in the mock-up: an IR curve and an EQ'd curve; L and H handles for the cuts, 1 and 2 for the bells; scroll changes Q.
+2. Response screen with draggable EQ points, as in the mock-up. Built; waiting on the owner to try it in Reason. Not built yet: the mock-up's live spectrum line.
 3. Capture mode: the plugin plays a log sine sweep out and records the mic in the same process call, then deconvolves (Farina inverse filter), trims and saves to the library. Also support dragging the sweep onto a DAW track as a fallback. The mock-up's capture section has the step-by-step text and a working deconvolution in JavaScript.
 4. Hardware-style interface.
 5. TONE3000 browsing (see above).

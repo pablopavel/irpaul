@@ -21,7 +21,8 @@ set(IRPAUL_ENGINE_SOURCES
     src/IREngine.cpp
     src/IRFile.cpp
     src/IRTools.cpp
-    src/IRLibrary.cpp)
+    src/IRLibrary.cpp
+    src/ResponseCurve.cpp)
 
 juce_add_plugin(IRPaul
     COMPANY_NAME "IRPaul"
@@ -42,7 +43,8 @@ target_sources(IRPaul PRIVATE
     ${IRPAUL_ENGINE_SOURCES}
     src/LibraryStore.cpp
     src/PluginProcessor.cpp
-    src/PluginEditor.cpp)
+    src/PluginEditor.cpp
+    src/ResponseScreen.cpp)
 
 target_include_directories(IRPaul PRIVATE src)
 
@@ -94,6 +96,30 @@ if(IRPAUL_BUILD_TESTS)
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
     add_dependencies(IRPaulLoadCheck IRPaul_VST3)
+
+    # Builds the processor and editor directly, loads a test IR and saves a picture of the window.
+    juce_add_console_app(IRPaulEditorSnapshot PRODUCT_NAME "IRPaulEditorSnapshot")
+    target_sources(IRPaulEditorSnapshot PRIVATE
+        ${IRPAUL_ENGINE_SOURCES}
+        src/LibraryStore.cpp
+        src/PluginProcessor.cpp
+        src/PluginEditor.cpp
+        src/ResponseScreen.cpp
+        tests/EditorSnapshot.cpp)
+    target_include_directories(IRPaulEditorSnapshot PRIVATE src)
+    target_compile_definitions(IRPaulEditorSnapshot PRIVATE
+        JucePlugin_Name="IRPaul"
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0)
+    target_link_libraries(IRPaulEditorSnapshot
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_dsp
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+    add_test(NAME editor-snapshot
+             COMMAND IRPaulEditorSnapshot "${CMAKE_BINARY_DIR}/editor-snapshot.png")
     add_test(NAME plugin-load
              COMMAND IRPaulLoadCheck "${CMAKE_BINARY_DIR}/IRPaul_artefacts/$<CONFIG>/VST3/IRPaul.vst3")
 endif()

@@ -5,6 +5,7 @@
 #include "IRFile.h"
 #include "IRLibrary.h"
 #include "IRTools.h"
+#include "ResponseCurve.h"
 
 #include <cstdio>
 #include <functional>
@@ -334,6 +335,97 @@ int main()
         CHECK (out.getNumSamples() == (int) (0.1 * sr), "length %d", out.getNumSamples());
         CHECK (std::abs (out.getSample (0, out.getNumSamples() - 1)) < 1e-6f, "no fade at the end");
         CHECK (std::abs (out.getSample (0, 0) - 1.0f) < 1e-6f, "start changed");
+    });
+
+    // Magnitude in dB of a signal at one frequency, by a direct DFT.
+    auto dftDb = [] (const std::vector<float>& y, double hz) {
+        double re = 0.0, im = 0.0;
+        for (size_t n = 0; n < y.size(); ++n)
+        {
+            const double w = 2.0 * juce::MathConstants<double>::pi * hz * (double) n / sr;
+            re += y[n] * std::cos (w);
+            im -= y[n] * std::sin (w);
+        }
+        return 20.0 * std::log10 (std::hypot (re, im) + 1e-30);
+    };
+
+    test ("response screen curve matches what the engine plays", [&] {
+        // Two different IRs, B starting 20 samples late, blended 70/30 with B's polarity flipped
+        // and all four filters switched in. The screen's curve (IR blend plus EQ) must match the
+        // engine's actual output at every frequency.
+        const auto na = noise (200, 11), nb = noise (200, 12);
+        std::vector<float> irA (200), irB (220, 0.0f);
+        for (size_t i = 0; i < 200; ++i)
+        {
+            irA[i] = na[i] * (float) std::exp (-(double) i / 40.0);
+            irB[i + 20] = nb[i] * (float) std::exp (-(double) i / 60.0);
+        }
+
+        Rig rig;
+        rig.set ([] (auto& p) {
+            p.blend = 0.3f; p.phaseB = true;
+            p.lowCutHz = 120.0f; p.highCutHz = 7000.0f;
+            p.bell1Hz = 250.0f; p.bell1Db = 5.0f; p.bell1Q = 1.2f;
+            p.bell2Hz = 3000.0f; p.bell2Db = -4.0f; p.bell2Q = 1.5f;
+        });
+        rig.load (0, irA);
+        rig.load (1, irB);
+        std::vector<float> click ((size_t) sr, 0.0f);
+        click[0] = 1.0f;
+        const auto out = rig.run (click).first;
+
+        const auto hz = logFrequencies (48, 40.0, 18000.0);
+        const auto ir = blendedIRDb (irSpectrum (toBuffer (irA), sr, hz), irSpectrum (toBuffer (irB), sr, hz), rig.params, hz, 0.0);
+        const auto eq = eqResponseDb (rig.params, sr, hz);
+
+        double peak = -1e9, worst = 0.0, worstHz = 0.0;
+        for (size_t i = 0; i < hz.size(); ++i) peak = std::max (peak, (double) (ir[i] + eq[i]));
+        for (size_t i = 0; i < hz.size(); ++i)
+        {
+            const double predicted = ir[i] + eq[i];
+            if (predicted < peak - 40.0) continue;        // skip deep notches, where tiny errors look huge in dB
+            const double err = std::abs (dftDb (out, hz[i]) - predicted);
+            if (err > worst) { worst = err; worstHz = hz[i]; }
+        }
+        CHECK (worst < 0.1, "off by %.3f dB at %.0f Hz", worst, worstHz);
+    });
+
+    test ("response curve of an IR at 44.1 kHz matches a direct DFT", [&] {
+        const double rate = 44100.0;
+        const auto nz = noise (300, 5);
+        std::vector<float> h (300);
+        for (size_t i = 0; i < h.size(); ++i) h[i] = nz[i] * (float) std::exp (-(double) i / 50.0);
+        const auto u = unitEnergy (h);
+
+        const auto hz = logFrequencies (30, 30.0, 20000.0);
+        const auto got = blendedIRDb (irSpectrum (toBuffer (h), rate, hz), {}, EngineParams {}, hz, 0.0);
+        double worst = 0.0;
+        for (size_t i = 0; i < hz.size(); ++i)
+        {
+            double re = 0.0, im = 0.0;
+            for (size_t n = 0; n < u.size(); ++n)
+            {
+                const double w = 2.0 * juce::MathConstants<double>::pi * hz[i] * (double) n / rate;
+                re += u[n] * std::cos (w);
+                im -= u[n] * std::sin (w);
+            }
+            worst = std::max (worst, std::abs (20.0 * std::log10 (std::hypot (re, im)) - got[i]));
+        }
+        CHECK (worst < 0.1, "off by %.3f dB", worst);
+    });
+
+    test ("smoothing keeps a flat response flat and an empty slot silent", [&] {
+        std::vector<float> impulse (64, 0.0f); impulse[5] = 0.3f;
+        const auto& hz = responseFrequencies();
+        const auto flat = blendedIRDb (irSpectrum (toBuffer (impulse), sr, hz), {}, EngineParams {}, hz, 1.0 / 6.0);
+        float worst = 0.0f;
+        for (size_t i = 0; i < hz.size() && hz[i] < sr * 0.5; ++i) worst = std::max (worst, std::abs (flat[i]));
+        CHECK (worst < 0.01f, "flat response wanders by %.3f dB", worst);
+
+        EngineParams allB; allB.blend = 1.0f;                // slot A loaded, blend all the way to empty B
+        const auto silent = blendedIRDb (irSpectrum (toBuffer (impulse), sr, hz), {}, allB, hz, 1.0 / 6.0);
+        CHECK (silent[100] < -150.0f, "expected silence, got %.1f dB", silent[100]);
+        CHECK (irSpectrum (toBuffer (std::vector<float> (32, 0.0f)), sr, hz).empty(), "silent IR gave a spectrum");
     });
 
     test ("library scan finds IRs in packs and subfolders", [&] {

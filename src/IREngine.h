@@ -26,6 +26,19 @@ struct EngineParams
 constexpr float lowCutOffHz = 20.0f;
 constexpr float highCutOffHz = 20000.0f;
 
+/** The engine's tone filters, in processing order. */
+enum FilterIndex { lowCutFilter, bell1Filter, bell2Filter, highCutFilter, numFilters };
+
+/** Biquad coefficients for each tone filter and whether it is switched in.
+    The engine and the response screen both use this, so the screen draws what you hear. */
+struct FilterSet
+{
+    std::array<std::array<float, 6>, numFilters> coeffs {};
+    std::array<bool, numFilters> active {};
+};
+
+FilterSet makeFilters (const EngineParams& p, double sampleRate);
+
 /** Two-slot cabinet IR engine: mono in, stereo out, zero latency.
 
     Signal flow:
@@ -71,7 +84,6 @@ private:
 
     juce::AudioBuffer<float> scratch;   // channels: dry copy, slot A, slot B
 
-    enum FilterIndex { lowCut, bell1, bell2, highCut, numFilters };
     std::array<std::array<juce::dsp::IIR::Filter<float>, numFilters>, 2> filters;
     std::array<bool, numFilters> filterActive {};
     std::array<float, 10> lastFilterSettings {};

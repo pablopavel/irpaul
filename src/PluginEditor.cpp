@@ -7,8 +7,15 @@ namespace
 }
 
 IRPaulEditor::IRPaulEditor (IRPaulProcessor& p)
-    : AudioProcessorEditor (&p), processor (p), params (p)
+    : AudioProcessorEditor (&p), processor (p), screen (p), params (p)
 {
+    screenLegend.setText ("Solid: output after EQ.  Dashed: IR alone.  Drag points, scroll a bell for width, double-click to reset.",
+                          juce::dontSendNotification);
+    screenLegend.setColour (juce::Label::textColourId, mute);
+    screenLegend.setFont (juce::FontOptions (13.0f));
+    addAndMakeVisible (screen);
+    addAndMakeVisible (screenLegend);
+
     for (int s = 0; s < 2; ++s)
     {
         auto& row = slots[(size_t) s];
@@ -65,8 +72,8 @@ IRPaulEditor::IRPaulEditor (IRPaulProcessor& p)
     refreshLibrary();
 
     setResizable (true, true);
-    setResizeLimits (820, 600, 1600, 1400);
-    setSize (900, 780);
+    setResizeLimits (860, 760, 1600, 1400);
+    setSize (960, 900);
 }
 
 IRPaulEditor::~IRPaulEditor()
@@ -126,7 +133,11 @@ void IRPaulEditor::resized()
     lib.removeFromBottom (6);
     results.setBounds (lib);
 
-    // Slots and parameters on the right
+    // Response screen, slots and parameters on the right
+    screen.setBounds (area.removeFromTop (juce::jlimit (220, 380, area.getHeight() * 3 / 10)));
+    screenLegend.setBounds (area.removeFromTop (22));
+    area.removeFromTop (8);
+
     for (auto& row : slots)
     {
         auto line = area.removeFromTop (30);
@@ -178,6 +189,7 @@ void IRPaulEditor::refreshSlots()
         }
         row.info.setText (text, juce::dontSendNotification);
     }
+    screen.refreshIR();
     updateLibraryButtons();
 }
 

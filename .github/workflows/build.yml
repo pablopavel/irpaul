@@ -17,7 +17,7 @@ jobs:
         run: cmake -B build -A x64
 
       - name: Build plugin and tests
-        run: cmake --build build --config Release --parallel --target IRPaul_VST3 IRPaul_Standalone IRPaulTests IRPaulLoadCheck
+        run: cmake --build build --config Release --parallel --target IRPaul_VST3 IRPaul_Standalone IRPaulTests IRPaulLoadCheck IRPaulEditorSnapshot
 
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
@@ -37,6 +37,13 @@ jobs:
           path: build/IRPaul_artefacts/Release/Standalone/IRPaul.exe
           if-no-files-found: error
 
+      - name: Upload editor picture
+        uses: actions/upload-artifact@v4
+        with:
+          name: IRPaul-editor-snapshot
+          path: build/editor-snapshot.png
+          if-no-files-found: warn
+
   linux-tests:
     name: Linux tests
     runs-on: ubuntu-24.04
@@ -53,7 +60,7 @@ jobs:
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build --target IRPaulTests IRPaul_VST3 IRPaulLoadCheck
+        run: cmake --build build --target IRPaulTests IRPaul_VST3 IRPaulLoadCheck IRPaulEditorSnapshot
 
       - name: Run tests
         run: ctest --test-dir build --output-on-failure

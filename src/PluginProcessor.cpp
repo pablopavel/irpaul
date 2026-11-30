@@ -116,7 +116,19 @@ void IRPaulProcessor::pushSlotToEngine (int slot)
         rate = r.sampleRate;
         r.playedMs = 1000.0 * shaped.getNumSamples() / rate;
     }
+
+    auto spectrum = irpaul::irSpectrum (shaped, rate, irpaul::responseFrequencies());
+    {
+        const juce::ScopedLock sl (slotLock);
+        raw[(size_t) slot].spectrum = std::move (spectrum);
+    }
     engine.loadIR (slot, std::move (shaped), rate);
+}
+
+irpaul::Spectrum IRPaulProcessor::getSlotSpectrum (int slot) const
+{
+    const juce::ScopedLock sl (slotLock);
+    return raw[(size_t) slot].spectrum;
 }
 
 IRPaulProcessor::SlotInfo IRPaulProcessor::getSlotInfo (int slot) const

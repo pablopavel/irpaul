@@ -107,29 +107,32 @@ void IREngine::updateFilters()
         return;
     lastFilterSettings = settings;
 
+    const auto set = makeFilters (p, sampleRate);
+    filterActive = set.active;
+    for (auto& channel : filters)
+        for (int f = 0; f < numFilters; ++f)
+            *channel[(size_t) f].coefficients = set.coeffs[(size_t) f];
+}
+
+FilterSet makeFilters (const EngineParams& p, double sampleRate)
+{
     using AC = juce::dsp::IIR::ArrayCoefficients<float>;
     const float nyquistLimit = (float) sampleRate * 0.45f;
     auto clampHz = [nyquistLimit] (float hz) { return juce::jlimit (10.0f, nyquistLimit, hz); };
 
-    filterActive[lowCut] = p.lowCutHz > lowCutOffHz + 0.5f;
-    filterActive[highCut] = p.highCutHz < highCutOffHz - 1.0f && p.highCutHz < nyquistLimit;
-    filterActive[bell1] = std::abs (p.bell1Db) > 0.01f;
-    filterActive[bell2] = std::abs (p.bell2Db) > 0.01f;
+    FilterSet s;
+    s.active[lowCutFilter] = p.lowCutHz > lowCutOffHz + 0.5f;
+    s.active[highCutFilter] = p.highCutHz < highCutOffHz - 1.0f && p.highCutHz < nyquistLimit;
+    s.active[bell1Filter] = std::abs (p.bell1Db) > 0.01f;
+    s.active[bell2Filter] = std::abs (p.bell2Db) > 0.01f;
 
-    const auto lc = AC::makeHighPass (sampleRate, clampHz (p.lowCutHz), 0.7071f);
-    const auto hc = AC::makeLowPass (sampleRate, clampHz (p.highCutHz), 0.7071f);
-    const auto b1 = AC::makePeakFilter (sampleRate, clampHz (p.bell1Hz), juce::jmax (0.1f, p.bell1Q),
-                                        juce::Decibels::decibelsToGain (p.bell1Db));
-    const auto b2 = AC::makePeakFilter (sampleRate, clampHz (p.bell2Hz), juce::jmax (0.1f, p.bell2Q),
-                                        juce::Decibels::decibelsToGain (p.bell2Db));
-
-    for (auto& channel : filters)
-    {
-        *channel[lowCut].coefficients = lc;
-        *channel[highCut].coefficients = hc;
-        *channel[bell1].coefficients = b1;
-        *channel[bell2].coefficients = b2;
-    }
+    s.coeffs[lowCutFilter] = AC::makeHighPass (sampleRate, clampHz (p.lowCutHz), 0.7071f);
+    s.coeffs[highCutFilter] = AC::makeLowPass (sampleRate, clampHz (p.highCutHz), 0.7071f);
+    s.coeffs[bell1Filter] = AC::makePeakFilter (sampleRate, clampHz (p.bell1Hz), juce::jmax (0.1f, p.bell1Q),
+                                                juce::Decibels::decibelsToGain (p.bell1Db));
+    s.coeffs[bell2Filter] = AC::makePeakFilter (sampleRate, clampHz (p.bell2Hz), juce::jmax (0.1f, p.bell2Q),
+                                                juce::Decibels::decibelsToGain (p.bell2Db));
+    return s;
 }
 
 void IREngine::process (const float* in, float* outL, float* outR, int n)

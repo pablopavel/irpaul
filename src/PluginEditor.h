@@ -3,6 +3,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
 #include "LibraryStore.h"
+#include "ResponseScreen.h"
 
 /** Plain working editor: the IR library on the left, slots and every parameter on the right.
     The hardware-style interface from the mock-up replaces this once the features settle. */
@@ -49,6 +50,8 @@ private:
     IRPaulProcessor& processor;
     juce::SharedResourcePointer<irpaul::LibraryStore> library;
 
+    ResponseScreen screen;
+    juce::Label screenLegend;
     std::array<SlotRow, 2> slots;
     juce::Label status;
     juce::GenericAudioProcessorEditor params;
