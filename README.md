@@ -26,7 +26,7 @@ Every push to GitHub builds the Windows VST3 and a standalone app.
 
 ## Building it yourself
 
-You need CMake 3.22 or newer and a C++17 compiler (Visual Studio 2022 on Windows). JUCE is downloaded automatically.
+You need CMake 3.22 or newer and a C++17 compiler (Visual Studio 2022 or newer on Windows). JUCE is downloaded automatically.
 
 ```
 cmake -B build
