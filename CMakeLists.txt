@@ -22,7 +22,8 @@ set(IRPAUL_ENGINE_SOURCES
     src/IRFile.cpp
     src/IRTools.cpp
     src/IRLibrary.cpp
-    src/ResponseCurve.cpp)
+    src/ResponseCurve.cpp
+    src/IRCapture.cpp)
 
 juce_add_plugin(IRPaul
     COMPANY_NAME "IRPaul"

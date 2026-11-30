@@ -27,8 +27,9 @@ Work happens on the `v1-engine` branch. `main` holds only the initial commit unt
 | `src/PluginProcessor.*` | Parameters (APVTS), state (parameters plus slot file paths), raw IRs kept in memory so Align and Length reshape without re-reading the file. |
 | `src/ResponseCurve.*` | Maths for the response screen, with no UI code: `irSpectrum` (FFT of an IR at unit energy, interpolated onto a log grid), `eqResponseDb` (uses `makeFilters`, the same coefficients the engine uses) and `blendedIRDb` (blend and polarity as the engine applies them, 1/6-octave smoothing). |
 | `src/ResponseScreen.*` | The LCD-style response screen: dashed IR curve, solid curve after EQ, and handles L, H, 1 and 2. Dragging, scrolling and double-clicking go through `ParameterAttachment` gestures, so hosts can record automation. |
+| `src/IRCapture.*` | Capture maths, with no UI code: exponential sweep (20 Hz to 20 kHz, 20 ms fade in, 5 ms out) with 0.5 s of silence before and 2 s after; Farina inverse filter scaled to 0 dB passband gain so IRs keep their true level; `deconvolve` (double-precision FFT convolution, since float rounding left a false −75 dB floor), with the peak searched in the first second after zero delay so distortion harmonics are skipped, and the noise floor read 0.6 to 1.0 s after the peak; `extractIR` (own peak minus pre-roll, or a fixed start for a set; length, fade, optional −1 dBFS normalise); `writeMonoWav` (24-bit, via a temp file). |
 | `src/PluginEditor.*` | Placeholder UI: library panel on the left; response screen, slots and a generic parameter editor on the right. |
-| `tests/EngineTests.cpp` | 20 tests, each against a direct calculation. One checks that the response screen's curve matches the engine's real output to within 0.1 dB. Run on every build. |
+| `tests/EngineTests.cpp` | 24 tests, each against a direct calculation. One checks that the response screen's curve matches the engine's real output to within 0.1 dB. The capture tests record a known cab through latency, room noise and soft clipping, and check the level, the tone, the timing and the noise floor reading. Run on every build. |
 | `tests/EditorSnapshot.cpp` | Builds the processor and editor directly, loads a synthetic IR and saves `build/editor-snapshot.png`. Look at it after UI changes. |
 | `tests/PluginLoadCheck.cpp` | Loads the built VST3 the way a DAW does: scan, instance, audio, state, editor. |
 
@@ -60,6 +61,9 @@ Run the tests, the load check and the editor snapshot before every push. If you 
 1. ~~Fix the Reason problem.~~ Done.
 2. Response screen with draggable EQ points, as in the mock-up. Built; waiting on the owner to try it in Reason. Not built yet: the mock-up's live spectrum line.
 3. Capture mode: the plugin plays a log sine sweep out and records the mic in the same process call, then deconvolves (Farina inverse filter), trims and saves to the library. Also support dragging the sweep onto a DAW track as a fallback. The mock-up's capture section has the step-by-step text and a working deconvolution in JavaScript.
+   - Done: the maths (`src/IRCapture.*`), tested.
+   - Next: recording in the processor (while armed, play the sweep take out and record the input into a buffer allocated beforehand, sample-aligned; deconvolve on the message thread), then the capture panel (cab, mic and position naming, 3/6/10 s length, −18/−12/−6 dBFS level, level check, peak and noise-floor readouts, length, fade and pre-roll, own peak or same point for a set, normalise, audition in A or B, save to a "My captures" folder in the library), then the DAW fallback (drag the sweep WAV onto a track, load the recorded take).
+   - Ask the owner how Reason routes a plugin's output to the power amp and the mic into the plugin's input before building the processor part.
 4. Hardware-style interface.
 5. TONE3000 browsing (see above).
 6. Linux release builds.

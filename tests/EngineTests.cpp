@@ -6,6 +6,7 @@
 #include "IRLibrary.h"
 #include "IRTools.h"
 #include "ResponseCurve.h"
+#include "IRCapture.h"
 
 #include <cstdio>
 #include <functional>
@@ -426,6 +427,161 @@ int main()
         const auto silent = blendedIRDb (irSpectrum (toBuffer (impulse), sr, hz), {}, allB, hz, 1.0 / 6.0);
         CHECK (silent[100] < -150.0f, "expected silence, got %.1f dB", silent[100]);
         CHECK (irSpectrum (toBuffer (std::vector<float> (32, 0.0f)), sr, hz).empty(), "silent IR gave a spectrum");
+    });
+
+    // ---- Capture ----
+    // A stand-in cab: 15 ms of decaying noise through a 70 Hz high pass and a 6 kHz low pass, as a
+    // real cab rolls off, at half level so level errors would show.
+    const auto capNoise = noise (720, 21);
+    std::vector<float> capCab (720);
+    {
+        juce::dsp::IIR::Filter<float> hp, lp;
+        hp.coefficients = juce::dsp::IIR::Coefficients<float>::makeHighPass (sr, 70.0f);
+        lp.coefficients = juce::dsp::IIR::Coefficients<float>::makeLowPass (sr, 6000.0f);
+        for (size_t i = 0; i < capCab.size(); ++i)
+            capCab[i] = 0.5f * lp.processSample (hp.processSample (capNoise[i] * (float) std::exp (-(double) i / 50.0)));
+    }
+    size_t capCabPeak = 0;
+    for (size_t i = 0; i < capCab.size(); ++i) if (std::abs (capCab[i]) > std::abs (capCab[capCabPeak])) capCabPeak = i;
+
+    // What an interface would record: the played take through `shaper` and the cab, `latency` samples
+    // late, cut to the take's length, with white noise at noiseDb dBFS.
+    auto record = [&] (const SweepSpec& spec, int latency, double noiseDb, std::function<float (float)> shaper) {
+        auto played = makeSweepTake (spec);
+        for (auto& v : played) v = shaper (v);
+        const auto y = convolveDirect (played, capCab);
+        std::vector<float> take ((size_t) spec.takeSamples(), 0.0f);
+        const auto hiss = noise ((int) take.size(), 99);
+        const float hissGain = juce::Decibels::decibelsToGain ((float) noiseDb);
+        for (size_t i = 0; i < take.size(); ++i)
+            take[i] = (i >= (size_t) latency ? y[i - (size_t) latency] : 0.0f) + hiss[i] * hissGain;
+        return take;
+    };
+
+    // Worst difference in dB between two IRs' spectra from 100 Hz to 15 kHz, after removing
+    // `offsetDb` from the first. Frequencies in deep notches of the reference are skipped.
+    auto spectrumError = [&] (const std::vector<float>& got, const std::vector<float>& want, double offsetDb) {
+        const auto hz = logFrequencies (40, 100.0, 15000.0);
+        double ref = -1e9, worst = 0.0;
+        for (double f : hz) ref = std::max (ref, dftDb (want, f));
+        for (double f : hz)
+        {
+            const double w = dftDb (want, f);
+            if (w < ref - 30.0) continue;
+            worst = std::max (worst, std::abs (dftDb (got, f) - offsetDb - w));
+        }
+        return worst;
+    };
+
+    test ("sweep rises from 20 Hz to 20 kHz at the set level, and its inverse is flat", [&] {
+        SweepSpec spec; spec.seconds = 3.0; spec.levelDb = -12.0;
+        const auto sweep = makeSweep (spec);
+        CHECK ((int) sweep.size() == 144000, "length %d", (int) sweep.size());
+        float peak = 0.0f;
+        for (auto v : sweep) peak = std::max (peak, std::abs (v));
+        CHECK (std::abs (juce::Decibels::gainToDecibels (peak) + 12.0f) < 0.05f, "peak %.2f dBFS", juce::Decibels::gainToDecibels (peak));
+        CHECK (std::abs (sweep.front()) < 1e-6f, "doesn't start from silence");
+
+        // Halfway through, an exponential sweep from 20 Hz to 20 kHz is at sqrt (20 * 20000) = 632 Hz.
+        int first = -1, last = -1, crossings = 0;
+        for (int i = 72000 - 2400; i < 72000 + 2400; ++i)
+            if (sweep[(size_t) i] <= 0.0f && sweep[(size_t) i + 1] > 0.0f) { if (first < 0) first = i; last = i; ++crossings; }
+        const double hz = (crossings - 1) * sr / (last - first);
+        CHECK (std::abs (hz - 632.5) < 10.0, "mid frequency %.1f Hz", hz);
+
+        // Sweep then inverse: the product of their spectra must be 0 dB across the band.
+        const auto inv = makeInverseSweep (spec);
+        double worst = 0.0;
+        for (double f : { 50.0, 100.0, 1000.0, 5000.0, 15000.0 })
+            worst = std::max (worst, std::abs (dftDb (sweep, f) + dftDb (inv, f)));
+        CHECK (worst < 0.3, "sweep then inverse is %.2f dB off flat", worst);
+    });
+
+    test ("capture recovers a cab IR's level and tone through latency and noise", [&] {
+        SweepSpec spec; spec.seconds = 3.0;
+        const int latency = 317;
+        const auto take = record (spec, latency, -90.0, [] (float v) { return v; });
+        const auto d = deconvolve (take, spec);
+
+        const int expectedPeak = d.zeroDelayIndex + latency + (int) capCabPeak;
+        CHECK (d.peakIndex == expectedPeak, "peak at %d, expected %d", d.peakIndex, expectedPeak);
+        CHECK (std::abs (d.latencyMs (sr) - 1000.0 * (latency + (int) capCabPeak) / sr) < 1e-6, "latency %.3f ms", d.latencyMs (sr));
+        CHECK (d.noiseFloorDb < -70.0, "noise floor %.1f dB", d.noiseFloorDb);
+
+        // Trimmed at a fixed start (as a set would be), without normalising, the IR keeps the cab's true level.
+        TrimSpec t; t.normalise = false; t.startIndex = d.zeroDelayIndex + latency; t.lengthMs = 100.0; t.fadeMs = 5.0;
+        const auto ir = extractIR (d, sr, t);
+        const double err = spectrumError (ir, capCab, 0.0);
+        CHECK (err < 0.2, "spectrum off by %.3f dB", err);
+
+        // Trimmed at its own peak with the default pre-roll, as a single capture would be.
+        TrimSpec own; own.normalise = false; own.lengthMs = 100.0; own.fadeMs = 5.0;
+        const auto ownIR = extractIR (d, sr, own);
+        CHECK (ownStartIndex (d, sr, own.preRollMs) == d.peakIndex - 24, "own start");
+        std::vector<float> ownWant;                                // the cab from 24 samples before its peak
+        for (int i = (int) capCabPeak - 24; i < (int) capCab.size(); ++i) ownWant.push_back (i < 0 ? 0.0f : capCab[(size_t) i]);
+        const double ownErr = spectrumError (ownIR, ownWant, 0.0);
+        CHECK (ownErr < 0.3, "own-peak trim off by %.3f dB", ownErr);
+    });
+
+    test ("capture rejects speaker distortion and reports a noisy room", [&] {
+        SweepSpec spec; spec.seconds = 3.0;
+        // Soft clipping before the cab: its harmonics land before the direct sound and get trimmed off.
+        const auto take = record (spec, 200, -90.0, [] (float v) { return std::tanh (3.0f * v) / 3.0f; });
+        const auto d = deconvolve (take, spec);
+        CHECK (d.peakIndex == d.zeroDelayIndex + 200 + (int) capCabPeak, "peak at %d", d.peakIndex - d.zeroDelayIndex);
+
+        TrimSpec t; t.normalise = false; t.lengthMs = 100.0; t.fadeMs = 5.0; t.preRollMs = 0.0;
+        t.startIndex = d.zeroDelayIndex + 200;
+        const auto ir = extractIR (d, sr, t);
+        // Clipping lowers the level a little, evenly across the band; the tone must be unchanged.
+        const double offset = dftDb (ir, 1000.0) - dftDb (capCab, 1000.0);
+        const double err = spectrumError (ir, capCab, offset);
+        CHECK (err < 0.5, "tone off by %.3f dB after distortion", err);
+
+        // The noise floor reading must match the room noise alone run through the inverse sweep,
+        // measured in the same window, relative to the clean capture's peak.
+        const auto linear = [] (float v) { return v; };
+        const auto clean = deconvolve (record (spec, 200, -400.0, linear), spec);
+        for (double roomDb : { -90.0, -50.0 })
+        {
+            const auto hissOnly = noise (spec.takeSamples(), 99);
+            std::vector<float> hiss (hissOnly.size());
+            for (size_t i = 0; i < hiss.size(); ++i) hiss[i] = hissOnly[i] * juce::Decibels::decibelsToGain ((float) roomDb);
+            const auto n = fftConvolve (hiss, makeInverseSweep (spec));
+            const int from = clean.peakIndex + (int) (0.6 * sr), to = clean.peakIndex + (int) (1.0 * sr);
+            double sum = 0.0;
+            for (int i = from; i < to; ++i) sum += (double) n[(size_t) i] * n[(size_t) i];
+            const double want = 20.0 * std::log10 (std::sqrt (sum / (to - from)) / clean.peak);
+            const double got = deconvolve (record (spec, 200, roomDb, linear), spec).noiseFloorDb;
+            CHECK (std::abs (got - want) < 1.0, "room at %.0f dBFS: noise floor %.1f dB, expected %.1f dB", roomDb, got, want);
+        }
+
+        SweepSpec shortTail = spec; shortTail.postSilenceSeconds = 0.3;
+        CHECK (std::isnan (deconvolve (record (shortTail, 200, -90.0, [] (float v) { return v; }), shortTail).noiseFloorDb),
+               "noise floor reported without enough tail");
+    });
+
+    test ("trimmed IR fades out, normalises to -1 dBFS and survives a WAV round trip", [&] {
+        SweepSpec spec; spec.seconds = 3.0;
+        const auto d = deconvolve (record (spec, 50, -90.0, [] (float v) { return v; }), spec);
+        TrimSpec t; t.lengthMs = 50.0; t.fadeMs = 10.0; t.preRollMs = 0.5;
+        const auto ir = extractIR (d, sr, t);
+        CHECK ((int) ir.size() == 2400, "length %d", (int) ir.size());
+        CHECK (ir.back() == 0.0f, "no fade at the end");
+        float peak = 0.0f; size_t at = 0;
+        for (size_t i = 0; i < ir.size(); ++i) if (std::abs (ir[i]) > peak) { peak = std::abs (ir[i]); at = i; }
+        CHECK (std::abs (juce::Decibels::gainToDecibels (peak) + 1.0f) < 0.01f, "peak %.3f dBFS", juce::Decibels::gainToDecibels (peak));
+        CHECK (at == 24, "peak at sample %d, expected 24 (0.5 ms pre-roll)", (int) at);
+
+        auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("irpaul-capture-test/take.wav");
+        CHECK (writeMonoWav (file, ir, 44100.0).isEmpty(), "write failed");
+        const auto back = readIRFile (file);
+        CHECK (back.ok() && back.buffer.getNumSamples() == (int) ir.size() && std::abs (back.sampleRate - 44100.0) < 1e-6, "read back failed");
+        float err = 0.0f;
+        for (int i = 0; back.ok() && i < back.buffer.getNumSamples(); ++i) err = std::max (err, std::abs (back.buffer.getSample (0, i) - ir[(size_t) i]));
+        CHECK (err < 2e-7f, "24-bit round trip error %g", err);
+        file.getParentDirectory().deleteRecursively();
     });
 
     test ("library scan finds IRs in packs and subfolders", [&] {
