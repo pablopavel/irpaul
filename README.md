@@ -30,9 +30,12 @@ The folder list is saved in `%APPDATA%\IRPaul\IRPaul.settings` on Windows and `~
 Every push to GitHub builds the Windows VST3 and a standalone app.
 
 1. Open the repository's **Actions** tab and pick the latest successful **Build** run.
-2. Download **IRPaul-windows-vst3** from the bottom of the page and unzip it.
-3. Copy `IRPaul.vst3` to `C:\Program Files\Common Files\VST3\`.
-4. Rescan plugins in your DAW.
+2. Download **IRPaul-windows-vst3** from the bottom of the page and unzip it. Inside is an `IRPaul.vst3` folder.
+3. Close your DAW, then copy that whole `IRPaul.vst3` folder into `C:\Program Files\Common Files\VST3\`, replacing any older copy.
+   The result should be `C:\Program Files\Common Files\VST3\IRPaul.vst3\Contents\x86_64-win\IRPaul.vst3`.
+4. Open your DAW and rescan plugins.
+
+Builds from before 30 Nov 2026 zipped only the folder's contents, so unzipping gave a `Contents` folder with no `IRPaul.vst3` folder around it.
 
 ## Building it yourself
 

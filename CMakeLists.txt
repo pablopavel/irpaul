@@ -79,4 +79,21 @@ if(IRPAUL_BUILD_TESTS)
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
     add_test(NAME engine COMMAND IRPaulTests)
+
+    # Loads the built VST3 like a DAW would, to catch crashes that make a DAW hide the plugin.
+    juce_add_console_app(IRPaulLoadCheck PRODUCT_NAME "IRPaulLoadCheck")
+    target_sources(IRPaulLoadCheck PRIVATE tests/PluginLoadCheck.cpp)
+    target_compile_definitions(IRPaulLoadCheck PRIVATE
+        JUCE_PLUGINHOST_VST3=1
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0)
+    target_link_libraries(IRPaulLoadCheck
+        PRIVATE
+            juce::juce_audio_processors
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+    add_dependencies(IRPaulLoadCheck IRPaul_VST3)
+    add_test(NAME plugin-load
+             COMMAND IRPaulLoadCheck "${CMAKE_BINARY_DIR}/IRPaul_artefacts/$<CONFIG>/VST3/IRPaul.vst3")
 endif()
