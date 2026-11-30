@@ -14,6 +14,16 @@ A free, open-source speaker-cabinet impulse response (IR) loader for recording g
 - Mono in, stereo out. A stereo input is summed to mono first
 - Passes the DI through untouched when no IR is loaded
 - Remembers which IR files were loaded when you save your session
+- **IR library:** add folders once and every IRPaul instance sees them. Search by name and filter by pack. Double-click an IR to load it into A, or Shift-double-click for B. You can also drop a folder onto the window to add it
+- **Per-slot readouts:** file length, how much silence comes before the sound, and when the sound dies away. A "dies away" time far past the main hit usually means a room reflection
+- **Per-slot Align start** (on by default) trims silence before the sound. Turn it off for IRs captured together to be blended, so their timing stays matched
+- **Per-slot Length** cuts the IR's tail with a short fade, to drop a room echo without editing the file
+
+### How folders become packs
+
+A folder with IR files directly inside it is one pack, named after the folder, including any subfolders. A folder that holds only subfolders is a folder of packs, one per subfolder. So you can add `C:\IRs` holding all your packs, or add each pack on its own.
+
+The folder list is saved in `%APPDATA%\IRPaul\IRPaul.settings` on Windows and `~/.config/IRPaul/IRPaul.settings` on Linux.
 
 ## Getting a build
 
@@ -50,12 +60,11 @@ On Linux, install the JUCE dependencies first. The list is in `.github/workflows
 
 ## Roadmap
 
-1. IR library: scan folders, search, filter by pack
-2. Response display with draggable EQ points
-3. Capture mode: play a sine sweep and record the mic inside your DAW, then deconvolve to an IR
-4. Hardware-style interface
-5. TONE3000 browsing inside the plugin
-6. Linux release builds
+1. Response display with draggable EQ points
+2. Capture mode: play a sine sweep and record the mic inside your DAW, then deconvolve to an IR
+3. Hardware-style interface
+4. TONE3000 browsing inside the plugin
+5. Linux release builds
 
 ## Licence
 

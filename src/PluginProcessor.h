@@ -3,14 +3,17 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "IREngine.h"
 #include "IRFile.h"
+#include "IRTools.h"
 
 /** IRPaul: a two-slot cabinet impulse response loader for DI guitar. */
 class IRPaulProcessor : public juce::AudioProcessor,
-                        public juce::ChangeBroadcaster
+                        public juce::ChangeBroadcaster,
+                        private juce::AudioProcessorValueTreeState::Listener,
+                        private juce::AsyncUpdater
 {
 public:
     IRPaulProcessor();
-    ~IRPaulProcessor() override = default;
+    ~IRPaulProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -42,12 +45,22 @@ public:
     void clearSlot (int slot);
     juce::File getSlotFile (int slot) const;
 
+    /** Analysis of the IR as loaded from disk, and how long it is after Align and Length. */
+    struct SlotInfo { bool loaded = false; irpaul::IRInfo original; double playedMs = 0.0; };
+    SlotInfo getSlotInfo (int slot) const;
+
     juce::AudioProcessorValueTreeState apvts;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 private:
     irpaul::EngineParams readParams() const;
+    void parameterChanged (const juce::String& id, float) override;
+    void handleAsyncUpdate() override;
+    void pushSlotToEngine (int slot);
+
+    struct RawIR { juce::AudioBuffer<float> buffer; double sampleRate = 0.0; irpaul::IRInfo info; double playedMs = 0.0; };
+    std::array<RawIR, irpaul::IREngine::numSlots> raw;
 
     irpaul::IREngine engine;
     juce::AudioBuffer<float> mono;

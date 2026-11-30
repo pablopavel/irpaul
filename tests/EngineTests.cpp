@@ -3,6 +3,8 @@
 
 #include "IREngine.h"
 #include "IRFile.h"
+#include "IRLibrary.h"
+#include "IRTools.h"
 
 #include <cstdio>
 #include <functional>
@@ -298,6 +300,72 @@ int main()
         CHECK (std::abs (ir.sampleRate - 44100.0) < 1e-6, "rate %g", ir.sampleRate);
         CHECK (! readIRFile (juce::File::getCurrentWorkingDirectory().getChildFile ("missing.wav")).ok(), "missing file loaded");
         file.deleteFile();
+    });
+
+
+    test ("analyses an IR's start, tail and length", [&] {
+        std::vector<float> h ((size_t) (0.5 * sr), 0.0f);
+        const int onset = 144;                                   // 3 ms of silence
+        for (size_t i = (size_t) onset; i < h.size(); ++i)
+            h[i] = (float) std::exp (-(double) (i - onset) / (0.01 * sr));   // 10 ms decay
+        const auto info = analyseIR (toBuffer (h), sr);
+        CHECK (std::abs (info.lengthMs - 500.0) < 0.1, "length %g", info.lengthMs);
+        CHECK (std::abs (info.onsetMs - 3.0) < 0.05, "onset %g", info.onsetMs);
+        // -60 dB on a 10 ms exponential arrives 69 ms after the onset.
+        CHECK (std::abs (info.tailMs - (3.0 + 69.08)) < 0.5, "tail %g", info.tailMs);
+    });
+
+    test ("align start trims leading silence but keeps a little pre-roll", [&] {
+        std::vector<float> h (1000, 0.0f);
+        h[200] = 1.0f; h[201] = 0.5f;
+        const auto out = shapeIR (toBuffer (h), sr, true, fullLengthMs);
+        const int pre = (int) std::round (alignPreRollMs * sr / 1000.0);
+        CHECK (out.getNumSamples() == 1000 - 200 + pre, "length %d", out.getNumSamples());
+        CHECK (std::abs (out.getSample (0, pre) - 1.0f) < 1e-6f, "peak moved");
+        const auto untouched = shapeIR (toBuffer (h), sr, false, fullLengthMs);
+        CHECK (untouched.getNumSamples() == 1000 && std::abs (untouched.getSample (0, 200) - 1.0f) < 1e-6f, "align off changed the IR");
+    });
+
+    test ("length cuts the tail with a fade and removes a late reflection", [&] {
+        std::vector<float> h ((size_t) (0.4 * sr), 0.0f);
+        for (size_t i = 0; i < 2400; ++i) h[i] = (float) std::exp (-(double) i / 300.0);
+        h[(size_t) (0.25 * sr)] = 0.2f;                          // a reflection 250 ms in
+        const auto out = shapeIR (toBuffer (h), sr, false, 100.0);
+        CHECK (out.getNumSamples() == (int) (0.1 * sr), "length %d", out.getNumSamples());
+        CHECK (std::abs (out.getSample (0, out.getNumSamples() - 1)) < 1e-6f, "no fade at the end");
+        CHECK (std::abs (out.getSample (0, 0) - 1.0f) < 1e-6f, "start changed");
+    });
+
+    test ("library scan finds IRs in packs and subfolders", [&] {
+        auto root = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("irpaul-lib-test-" + juce::String (juce::Random::getSystemRandom().nextInt()));
+        auto touch = [&] (const juce::String& rel) { auto f = root.getChildFile (rel); f.getParentDirectory().createDirectory(); f.replaceWithText ("x"); };
+        touch ("Greenback 4x12/SM57 cap edge.wav");
+        touch ("Greenback 4x12/close/R121 cone.WAV");
+        touch ("Alnico 2x12/57 edge.aiff");
+        touch ("Alnico 2x12/readme.txt");
+        touch ("Alnico 2x12/._57 edge.aiff");                     // macOS metadata file, skipped
+
+        const auto all = scanLibraryFolders ({ root.getFullPathName(), root.getFullPathName() + "/missing" });
+        CHECK (all.size() == 3, "found %d", (int) all.size());
+        const auto packs = libraryPacks (all);
+        CHECK (packs.size() == 2 && packs.contains ("Greenback 4x12") && packs.contains ("Alnico 2x12"),
+               "packs: %s", packs.joinIntoString (", ").toRawUTF8());
+
+        const auto hits = filterLibrary (all, "r121 CONE", {});
+        CHECK (hits.size() == 1 && all[(size_t) hits[0]].name == "R121 cone", "search found %d", (int) hits.size());
+        CHECK (filterLibrary (all, "", "Greenback 4x12").size() == 2, "pack filter");
+        CHECK (filterLibrary (all, "edge", "Alnico 2x12").size() == 1, "search within pack");
+        CHECK (filterLibrary (all, "nothing like this", {}).empty(), "false match");
+
+        // Adding a single pack folder names the pack after the folder.
+        const auto single = scanLibraryFolders ({ root.getChildFile ("Greenback 4x12").getFullPathName() });
+        CHECK (single.size() == 2 && single[0].pack == "Greenback 4x12" && single[1].pack == "Greenback 4x12", "single pack");
+
+        // Once the root has IR files of its own, it is one pack and its subfolders don't split it.
+        touch ("loose.flac");
+        const auto mixed = scanLibraryFolders ({ root.getFullPathName() });
+        CHECK (mixed.size() == 4 && libraryPacks (mixed).size() == 1 && mixed[0].pack == root.getFileName(), "root as pack");
+        root.deleteRecursively();
     });
 
     std::printf ("\n%s: %d failure(s)\n", failures == 0 ? "PASSED" : "FAILED", failures);

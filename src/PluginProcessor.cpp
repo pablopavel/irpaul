@@ -7,7 +7,8 @@ namespace ids
                        lowCut = "lowCut", highCut = "highCut",
                        bell1Freq = "bell1Freq", bell1Gain = "bell1Gain", bell1Q = "bell1Q",
                        bell2Freq = "bell2Freq", bell2Gain = "bell2Gain", bell2Q = "bell2Q",
-                       mix = "mix", output = "output";
+                       mix = "mix", output = "output",
+                       alignA = "alignA", alignB = "alignB", lengthA = "lengthA", lengthB = "lengthB";
 }
 
 namespace
@@ -41,6 +42,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout IRPaulProcessor::createLayou
         return p == 0 ? juce::String ("Centre") : juce::String (std::abs (p)) + (p < 0 ? " L" : " R");
     };
     const auto db = [] (float v, int) { return (v > 0.0f ? "+" : "") + juce::String (v, 1) + " dB"; };
+    const auto q = [] (float v, int) { return "Q " + juce::String (v, 2); };
 
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     layout.add (std::make_unique<F> (ID { ids::blend, 1 }, "Blend A/B", juce::NormalisableRange<float> (0.0f, 100.0f), 0.0f, withText (pct)));
@@ -54,12 +56,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout IRPaulProcessor::createLayou
                                      withText ([] (float v, int i) { return v >= irpaul::highCutOffHz - 1.0f ? juce::String ("Off") : hz (v, i); })));
     layout.add (std::make_unique<F> (ID { ids::bell1Freq, 1 }, "Body freq", logRange (60.0f, 600.0f), 180.0f, withText (hz)));
     layout.add (std::make_unique<F> (ID { ids::bell1Gain, 1 }, "Body gain", juce::NormalisableRange<float> (-12.0f, 12.0f), 0.0f, withText (db)));
-    layout.add (std::make_unique<F> (ID { ids::bell1Q, 1 }, "Body width (Q)", logRange (0.3f, 5.0f), 1.0f));
+    layout.add (std::make_unique<F> (ID { ids::bell1Q, 1 }, "Body width (Q)", logRange (0.3f, 5.0f), 1.0f, withText (q)));
     layout.add (std::make_unique<F> (ID { ids::bell2Freq, 1 }, "Presence freq", logRange (1000.0f, 8000.0f), 3200.0f, withText (hz)));
     layout.add (std::make_unique<F> (ID { ids::bell2Gain, 1 }, "Presence gain", juce::NormalisableRange<float> (-12.0f, 12.0f), 0.0f, withText (db)));
-    layout.add (std::make_unique<F> (ID { ids::bell2Q, 1 }, "Presence width (Q)", logRange (0.3f, 5.0f), 1.3f));
+    layout.add (std::make_unique<F> (ID { ids::bell2Q, 1 }, "Presence width (Q)", logRange (0.3f, 5.0f), 1.3f, withText (q)));
     layout.add (std::make_unique<F> (ID { ids::mix, 1 }, "Mix", juce::NormalisableRange<float> (0.0f, 100.0f), 100.0f, withText (pct)));
     layout.add (std::make_unique<F> (ID { ids::output, 1 }, "Output", juce::NormalisableRange<float> (-24.0f, 12.0f), 0.0f, withText (db)));
+    const auto len = [] (float v, int) { return v >= (float) irpaul::fullLengthMs - 0.5f ? juce::String ("Full") : irpaul::formatMs (v); };
+    layout.add (std::make_unique<B> (ID { ids::alignA, 1 }, "Align start A", true));
+    layout.add (std::make_unique<B> (ID { ids::alignB, 1 }, "Align start B", true));
+    layout.add (std::make_unique<F> (ID { ids::lengthA, 1 }, "Length A", logRange (10.0f, (float) irpaul::fullLengthMs), (float) irpaul::fullLengthMs, withText (len)));
+    layout.add (std::make_unique<F> (ID { ids::lengthB, 1 }, "Length B", logRange (10.0f, (float) irpaul::fullLengthMs), (float) irpaul::fullLengthMs, withText (len)));
     return layout;
 }
 
@@ -69,6 +76,54 @@ IRPaulProcessor::IRPaulProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "IRPaul", createLayout())
 {
+    for (auto* id : { &ids::alignA, &ids::alignB, &ids::lengthA, &ids::lengthB })
+        apvts.addParameterListener (*id, this);
+}
+
+IRPaulProcessor::~IRPaulProcessor()
+{
+    for (auto* id : { &ids::alignA, &ids::alignB, &ids::lengthA, &ids::lengthB })
+        apvts.removeParameterListener (*id, this);
+    cancelPendingUpdate();
+}
+
+void IRPaulProcessor::parameterChanged (const juce::String&, float)
+{
+    // May arrive on the audio thread during automation; the reshaping happens on the message thread.
+    triggerAsyncUpdate();
+}
+
+void IRPaulProcessor::handleAsyncUpdate()
+{
+    for (int s = 0; s < irpaul::IREngine::numSlots; ++s)
+        pushSlotToEngine (s);
+    sendChangeMessage();
+}
+
+void IRPaulProcessor::pushSlotToEngine (int slot)
+{
+    const bool align = apvts.getRawParameterValue (slot == 0 ? ids::alignA : ids::alignB)->load() > 0.5f;
+    const double lengthMs = apvts.getRawParameterValue (slot == 0 ? ids::lengthA : ids::lengthB)->load();
+
+    juce::AudioBuffer<float> shaped;
+    double rate = 0.0;
+    {
+        const juce::ScopedLock sl (slotLock);
+        auto& r = raw[(size_t) slot];
+        if (r.buffer.getNumSamples() == 0)
+            return;
+        shaped = irpaul::shapeIR (r.buffer, r.sampleRate, align, lengthMs);
+        rate = r.sampleRate;
+        r.playedMs = 1000.0 * shaped.getNumSamples() / rate;
+    }
+    engine.loadIR (slot, std::move (shaped), rate);
+}
+
+IRPaulProcessor::SlotInfo IRPaulProcessor::getSlotInfo (int slot) const
+{
+    const juce::ScopedLock sl (slotLock);
+    const auto& r = raw[(size_t) slot];
+    return { r.buffer.getNumSamples() > 0, r.info, r.playedMs };
 }
 
 bool IRPaulProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -88,8 +143,7 @@ void IRPaulProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     // The convolution resamples IRs to the session rate when they are loaded, so reload after a rate change.
     for (int s = 0; s < irpaul::IREngine::numSlots; ++s)
-        if (auto f = getSlotFile (s); f.existsAsFile())
-            loadSlot (s, f);
+        pushSlotToEngine (s);
 }
 
 irpaul::EngineParams IRPaulProcessor::readParams() const
@@ -158,11 +212,15 @@ juce::String IRPaulProcessor::loadSlot (int slot, const juce::File& file)
     if (! ir.ok())
         return ir.error;
 
-    engine.loadIR (slot, std::move (ir.buffer), ir.sampleRate);
     {
         const juce::ScopedLock sl (slotLock);
         slotFiles[(size_t) slot] = file;
+        auto& r = raw[(size_t) slot];
+        r.info = irpaul::analyseIR (ir.buffer, ir.sampleRate);
+        r.buffer = std::move (ir.buffer);
+        r.sampleRate = ir.sampleRate;
     }
+    pushSlotToEngine (slot);
     sendChangeMessage();
     return {};
 }
@@ -173,6 +231,7 @@ void IRPaulProcessor::clearSlot (int slot)
     {
         const juce::ScopedLock sl (slotLock);
         slotFiles[(size_t) slot] = juce::File();
+        raw[(size_t) slot] = RawIR();
     }
     sendChangeMessage();
 }

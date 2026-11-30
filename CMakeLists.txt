@@ -19,7 +19,9 @@ option(IRPAUL_BUILD_TESTS "Build the IRPaul test runner" ON)
 # The DSP engine is plain JUCE code with no plugin wrapper, so tests can drive it directly.
 set(IRPAUL_ENGINE_SOURCES
     src/IREngine.cpp
-    src/IRFile.cpp)
+    src/IRFile.cpp
+    src/IRTools.cpp
+    src/IRLibrary.cpp)
 
 juce_add_plugin(IRPaul
     COMPANY_NAME "IRPaul"
@@ -38,6 +40,7 @@ juce_add_plugin(IRPaul
 
 target_sources(IRPaul PRIVATE
     ${IRPAUL_ENGINE_SOURCES}
+    src/LibraryStore.cpp
     src/PluginProcessor.cpp
     src/PluginEditor.cpp)
 
