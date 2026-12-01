@@ -67,6 +67,17 @@ private:
     bool micActive = false;
 };
 
+/** A small raised button with a triangle pointing left or right. */
+class StepButton : public juce::Button
+{
+public:
+    StepButton (const juce::String& name, bool pointsRight) : juce::Button (name), right (pointsRight) {}
+    void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+
+private:
+    bool right;
+};
+
 /** One IR slot: its letter, the file name and a few facts, the first milliseconds of the waveform,
     pan and length knobs, and phase, align, load and clear buttons. */
 class SlotCard : public juce::Component
@@ -78,6 +89,7 @@ public:
     void setDropHighlight (bool on);
 
     std::function<void()> onLoad, onClear;
+    std::function<void (int delta)> onStep;   // -1 previous, +1 next IR in the library list
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -90,6 +102,7 @@ private:
 
     Knob pan, length;
     ParamToggle phase, align;
+    StepButton previous { "Previous IR", false }, next { "Next IR", true };
     juce::TextButton load { "Load" }, clear { "Clear" };
     juce::Rectangle<float> tagArea, textArea, waveArea;
 };
@@ -101,8 +114,9 @@ class LibraryRow : public juce::Component
 public:
     explicit LibraryRow (juce::ListBox& owner);
 
-    void set (int row, const juce::String& name, const juce::String& pack, bool inA, bool inB, bool selected);
+    void set (int row, const juce::String& name, const juce::String& pack, bool inA, bool inB, bool selected, bool favourite);
     std::function<void (int row, int slot)> onLoad;
+    std::function<void (int row)> onFavourite;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -113,8 +127,9 @@ private:
     juce::ListBox& owner;
     int row = -1;
     juce::String name, pack;
-    bool inA = false, inB = false, selected = false;
+    bool inA = false, inB = false, selected = false, favourite = false;
     juce::TextButton toA { "A" }, toB { "B" };
+    juce::Rectangle<float> starArea;
 };
 
 } // namespace faceplate

@@ -113,6 +113,7 @@ if(IRPAUL_BUILD_TESTS)
         tests/EditorSnapshot.cpp)
     target_include_directories(IRPaulEditorSnapshot PRIVATE src)
     target_compile_definitions(IRPaulEditorSnapshot PRIVATE
+        JUCE_MODAL_LOOPS_PERMITTED=1
         JucePlugin_Name="IRPaul"
         JucePlugin_VersionString="${PROJECT_VERSION}"
         JUCE_WEB_BROWSER=0

@@ -28,6 +28,7 @@ IRPaulEditor::IRPaulEditor (IRPaulProcessor& p)
         slots[(size_t) s] = std::make_unique<SlotCard> (p.apvts, s);
         slots[(size_t) s]->onLoad = [this, s] { chooseFile (s); };
         slots[(size_t) s]->onClear = [this, s] { processor.clearSlot (s); };
+        slots[(size_t) s]->onStep = [this, s] (int delta) { stepSlot (s, delta); };
         addAndMakeVisible (*slots[(size_t) s]);
     }
 
@@ -296,7 +297,9 @@ void IRPaulEditor::refreshSlots()
             text << " · dies away by " << irpaul::formatMs (info.original.tailMs);
             if (std::abs (info.playedMs - info.original.lengthMs) > 0.05)
                 text << " · playing " << irpaul::formatMs (info.playedMs);
-            text << " · level " << (info.gainDb >= 0.0f ? "+" : "") << juce::String (info.gainDb, 1) << " dB";
+            // Non-breaking spaces keep "level -3.1 dB" together when the line wraps.
+            const juce::String nbsp (juce::CharPointer_UTF8 ("\xc2\xa0"));
+            text << " · level" << nbsp << (info.gainDb >= 0.0f ? "+" : "") << juce::String (info.gainDb, 1) << nbsp << "dB";
             if (info.fromSong)
                 text = "File missing: playing the copy saved in the song · " + text;
         }
@@ -338,17 +341,23 @@ void IRPaulEditor::refreshLibrary()
 {
     const auto& entries = library->getEntries();
 
-    // Rebuild the pack filter, keeping the current choice if it still exists.
-    const auto currentPack = packMenu.getSelectedId() > 1 ? packMenu.getText() : juce::String();
+    // Rebuild the filter menu (all packs, favourites, then each pack), keeping the current choice if it still exists.
+    constexpr int allId = 1, favouritesId = 2, firstPackId = 3;
+    const bool favouritesOnly = packMenu.getSelectedId() == favouritesId;
+    const auto currentPack = packMenu.getSelectedId() >= firstPackId ? packMenu.getText() : juce::String();
     const auto packs = irpaul::libraryPacks (entries);
     packMenu.clear (juce::dontSendNotification);
-    packMenu.addItem ("All packs", 1);
+    packMenu.addItem ("All packs", allId);
+    packMenu.addItem ("Favourites", favouritesId);
+    packMenu.addSeparator();
     for (int i = 0; i < packs.size(); ++i)
-        packMenu.addItem (packs[i], i + 2);
+        packMenu.addItem (packs[i], i + firstPackId);
     const int packIndex = packs.indexOf (currentPack);
-    packMenu.setSelectedId (packIndex >= 0 ? packIndex + 2 : 1, juce::dontSendNotification);
+    packMenu.setSelectedId (favouritesOnly ? favouritesId : packIndex >= 0 ? packIndex + firstPackId : allId, juce::dontSendNotification);
 
     visible = irpaul::filterLibrary (entries, search.getText(), packIndex >= 0 ? currentPack : juce::String());
+    if (favouritesOnly)
+        visible = irpaul::filterFavourites (entries, visible, library->getFavourites());
     results.deselectAllRows();
     results.updateContent();
     results.repaint();
@@ -377,11 +386,35 @@ juce::Component* IRPaulEditor::refreshComponentForRow (int row, bool selected, j
         delete existing;
         rowComponent = new LibraryRow (results);
         rowComponent->onLoad = [this] (int r, int slot) { loadRow (r, slot); };
+        rowComponent->onFavourite = [this] (int r) {
+            if (r >= 0 && r < (int) visible.size())
+            {
+                const auto file = library->getEntries()[(size_t) visible[(size_t) r]].file;
+                library->setFavourite (file, ! library->isFavourite (file));
+            }
+        };
     }
 
     const auto& e = library->getEntries()[(size_t) visible[(size_t) row]];
-    rowComponent->set (row, e.name, e.pack, processor.getSlotFile (0) == e.file, processor.getSlotFile (1) == e.file, selected);
+    rowComponent->set (row, e.name, e.pack, processor.getSlotFile (0) == e.file, processor.getSlotFile (1) == e.file,
+                       selected, library->isFavourite (e.file));
     return rowComponent;
+}
+
+void IRPaulEditor::stepSlot (int slot, int delta)
+{
+    const auto& entries = library->getEntries();
+    const int index = irpaul::stepThrough (entries, visible, processor.getSlotFile (slot), delta);
+    if (index < 0)
+    {
+        showStatus ("The library list is empty: add a folder, or clear the search", false);
+        return;
+    }
+
+    loadFile (slot, entries[(size_t) index].file);
+    const auto pos = std::find (visible.begin(), visible.end(), index);
+    if (pos != visible.end())
+        results.selectRow ((int) (pos - visible.begin()));   // also scrolls it into view
 }
 
 void IRPaulEditor::loadRow (int row, int slot)

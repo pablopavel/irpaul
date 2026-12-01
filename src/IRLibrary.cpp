@@ -78,6 +78,30 @@ std::vector<int> filterLibrary (const std::vector<LibraryEntry>& entries, const 
     return result;
 }
 
+std::vector<int> filterFavourites (const std::vector<LibraryEntry>& entries, const std::vector<int>& indices,
+                                   const juce::StringArray& favourites)
+{
+    std::vector<int> result;
+    for (int i : indices)
+        if (favourites.contains (entries[(size_t) i].file.getFullPathName()))
+            result.push_back (i);
+    return result;
+}
+
+int stepThrough (const std::vector<LibraryEntry>& entries, const std::vector<int>& visible,
+                 const juce::File& current, int delta)
+{
+    const int n = (int) visible.size();
+    if (n == 0)
+        return -1;
+
+    for (int pos = 0; pos < n; ++pos)
+        if (entries[(size_t) visible[(size_t) pos]].file == current)
+            return visible[(size_t) (((pos + delta) % n + n) % n)];
+
+    return visible[(size_t) (delta >= 0 ? 0 : n - 1)];
+}
+
 juce::StringArray libraryPacks (const std::vector<LibraryEntry>& entries)
 {
     juce::StringArray packs;

@@ -24,6 +24,11 @@ public:
     void removeFolder (const juce::String& path);
     void rescan();
 
+    /** Favourite IRs, by full path, saved with the folders so they're shared by every project. */
+    juce::StringArray getFavourites() const { return favourites; }
+    bool isFavourite (const juce::File& file) const { return favourites.contains (file.getFullPathName()); }
+    void setFavourite (const juce::File& file, bool favourite);
+
     /** A snapshot of the current entries. Message thread only. */
     const std::vector<LibraryEntry>& getEntries() const { return entries; }
     bool isScanning() const { return scanning.load(); }
@@ -33,7 +38,7 @@ private:
     void saveFolders();
 
     std::unique_ptr<juce::PropertiesFile> settings;
-    juce::StringArray folders;
+    juce::StringArray folders, favourites;   // favourites: message thread only
     mutable juce::CriticalSection folderLock;
 
     std::vector<LibraryEntry> entries;

@@ -215,6 +215,31 @@ void SpeakerView::render (juce::Graphics& g, float s) const
 }
 
 //==============================================================================
+void StepButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    getLookAndFeel().drawButtonBackground (g, *this, {}, highlighted, down);
+    auto r = getLocalBounds().toFloat().withTrimmedBottom (2.0f);
+    if (down)
+        r = r.translated (0.0f, 1.0f);
+    const auto c = r.getCentre();
+    juce::Path arrow;
+    if (right) arrow.addTriangle (c.x - 4.0f, c.y - 5.5f, c.x - 4.0f, c.y + 5.5f, c.x + 5.0f, c.y);
+    else       arrow.addTriangle (c.x + 4.0f, c.y - 5.5f, c.x + 4.0f, c.y + 5.5f, c.x - 5.0f, c.y);
+    g.setColour (colour::ink.withAlpha (isEnabled() ? 1.0f : 0.4f));
+    g.fillPath (arrow);
+}
+
+namespace
+{
+    juce::Path starShape (juce::Rectangle<float> box)
+    {
+        juce::Path star;
+        star.addStar (box.getCentre(), 5, box.getWidth() * 0.2f, box.getWidth() * 0.48f, 0.0f);
+        return star;
+    }
+}
+
+//==============================================================================
 SlotCard::SlotCard (juce::AudioProcessorValueTreeState& state, int slotIndex)
     : slot (slotIndex),
       pan (state, slotIndex == 0 ? "panA" : "panB", "Pan", true),
@@ -226,7 +251,11 @@ SlotCard::SlotCard (juce::AudioProcessorValueTreeState& state, int slotIndex)
     align.setTooltip ("Trim silence before the sound starts");
     load.onClick = [this] { if (onLoad) onLoad(); };
     clear.onClick = [this] { if (onClear) onClear(); };
-    for (auto* c : std::initializer_list<juce::Component*> { &pan, &length, &phase, &align, &load, &clear })
+    previous.onClick = [this] { if (onStep) onStep (-1); };
+    next.onClick = [this] { if (onStep) onStep (1); };
+    previous.setTooltip ("Load the previous IR in the library list");
+    next.setTooltip ("Load the next IR in the library list");
+    for (auto* c : std::initializer_list<juce::Component*> { &pan, &length, &phase, &align, &previous, &next, &load, &clear })
         addAndMakeVisible (c);
 }
 
@@ -265,12 +294,15 @@ void SlotCard::resized()
     r.removeFromTop (6);
     waveArea = r.toFloat();
 
-    const int w = (buttons.getWidth() - 3 * 6) / 4;
-    for (auto* b : { (juce::Component*) &phase, (juce::Component*) &align, (juce::Component*) &load, (juce::Component*) &clear })
-    {
-        b->setBounds (buttons.removeFromLeft (w));
-        buttons.removeFromLeft (6);
-    }
+    // Phase, Align, then previous and next together, then Load and Clear.
+    const int step = 30, gap = 6;
+    const int w = (buttons.getWidth() - 2 * step - 2 - 4 * gap) / 4;
+    phase.setBounds (buttons.removeFromLeft (w));     buttons.removeFromLeft (gap);
+    align.setBounds (buttons.removeFromLeft (w));     buttons.removeFromLeft (gap);
+    previous.setBounds (buttons.removeFromLeft (step)); buttons.removeFromLeft (2);
+    next.setBounds (buttons.removeFromLeft (step));   buttons.removeFromLeft (gap);
+    load.setBounds (buttons.removeFromLeft (w));      buttons.removeFromLeft (gap);
+    clear.setBounds (buttons);
 }
 
 void SlotCard::paint (juce::Graphics& g)
@@ -347,8 +379,9 @@ LibraryRow::LibraryRow (juce::ListBox& list) : owner (list)
     addAndMakeVisible (toB);
 }
 
-void LibraryRow::set (int newRow, const juce::String& newName, const juce::String& newPack, bool a, bool b, bool isSelected)
+void LibraryRow::set (int newRow, const juce::String& newName, const juce::String& newPack, bool a, bool b, bool isSelected, bool isFavourite)
 {
+    favourite = isFavourite;
     row = newRow;
     name = newName;
     pack = newPack;
@@ -364,6 +397,8 @@ void LibraryRow::resized()
     toB.setBounds (r.removeFromRight (32));
     r.removeFromRight (6);
     toA.setBounds (r.removeFromRight (32));
+    r.removeFromRight (4);
+    starArea = r.removeFromRight (24).toFloat().withSizeKeepingCentre (18.0f, 18.0f);
 }
 
 void LibraryRow::paint (juce::Graphics& g)
@@ -376,7 +411,19 @@ void LibraryRow::paint (juce::Graphics& g)
     if (inA) { g.setColour (colour::ink); g.fillRect (0.0f, 0.0f, 3.0f, r.getHeight()); }
     if (inB) { g.setColour (colour::red); g.fillRect (inA ? 4.0f : 0.0f, 0.0f, 3.0f, r.getHeight()); }
 
-    auto text = r.withTrimmedLeft (10.0f).withTrimmedRight ((float) (getWidth() - toA.getX() + 6));
+    const auto star = starShape (starArea);
+    if (favourite)
+    {
+        g.setColour (colour::yellow);
+        g.fillPath (star);
+    }
+    else
+    {
+        g.setColour (colour::mute.withAlpha (0.6f));
+        g.strokePath (star, juce::PathStrokeType (1.2f));
+    }
+
+    auto text = r.withTrimmedLeft (10.0f).withRight (starArea.getX() - 4.0f);
     g.setColour (colour::ink);
     g.setFont (bodyFont (14.0f));
     g.drawText (name, text.removeFromTop (r.getHeight() * 0.55f), juce::Justification::bottomLeft, true);
@@ -387,11 +434,20 @@ void LibraryRow::paint (juce::Graphics& g)
 
 void LibraryRow::mouseDown (const juce::MouseEvent& e)
 {
+    if (starArea.expanded (4.0f).contains (e.position))
+    {
+        if (onFavourite)
+            onFavourite (row);
+        return;
+    }
     owner.selectRowsBasedOnModifierKeys (row, e.mods, false);
+    owner.grabKeyboardFocus();   // so the arrow keys and Enter work in the list
 }
 
 void LibraryRow::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (starArea.expanded (4.0f).contains (e.position))
+        return;
     if (onLoad)
         onLoad (row, e.mods.isShiftDown() ? 1 : 0);
 }

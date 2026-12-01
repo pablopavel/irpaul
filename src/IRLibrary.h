@@ -29,7 +29,17 @@ std::vector<LibraryEntry> scanLibraryFolders (const juce::StringArray& folders,
 std::vector<int> filterLibrary (const std::vector<LibraryEntry>& entries,
                                 const juce::String& query, const juce::String& pack);
 
+/** As above, keeping only entries whose full paths are in `favourites`. */
+std::vector<int> filterFavourites (const std::vector<LibraryEntry>& entries, const std::vector<int>& indices,
+                                   const juce::StringArray& favourites);
+
 /** Distinct pack names in the order they appear. */
 juce::StringArray libraryPacks (const std::vector<LibraryEntry>& entries);
+
+/** For stepping through the list with previous and next: the entry `delta` places away from
+    `current` within `visible` (indices into entries), wrapping around at either end. If `current`
+    isn't in the list, next goes to the first entry and previous to the last. -1 if the list is empty. */
+int stepThrough (const std::vector<LibraryEntry>& entries, const std::vector<int>& visible,
+                 const juce::File& current, int delta);
 
 } // namespace irpaul

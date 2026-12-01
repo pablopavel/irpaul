@@ -19,14 +19,25 @@ namespace
         o.storageFormat = juce::PropertiesFile::storeAsXML;
         return o;
     }
+
+    // Test tools point this at a temporary folder so they never touch the user's own library.
+    std::unique_ptr<juce::PropertiesFile> openSettings()
+    {
+        const auto overrideFolder = juce::SystemStats::getEnvironmentVariable ("IRPAUL_SETTINGS_FOLDER", {});
+        if (overrideFolder.isNotEmpty() && juce::File::isAbsolutePath (overrideFolder))
+            return std::make_unique<juce::PropertiesFile> (juce::File (overrideFolder).getChildFile ("IRPaul.settings"), settingsOptions());
+        return std::make_unique<juce::PropertiesFile> (settingsOptions());
+    }
 }
 
 LibraryStore::LibraryStore()
     : juce::Thread ("IRPaul library scan"),
-      settings (std::make_unique<juce::PropertiesFile> (settingsOptions()))
+      settings (openSettings())
 {
     folders.addLines (settings->getValue ("libraryFolders"));
     folders.removeEmptyStrings();
+    favourites.addLines (settings->getValue ("favourites"));
+    favourites.removeEmptyStrings();
     startThread (juce::Thread::Priority::low);
     rescan();
 }
@@ -65,6 +76,20 @@ void LibraryStore::removeFolder (const juce::String& path)
     }
     saveFolders();
     rescan();
+}
+
+void LibraryStore::setFavourite (const juce::File& file, bool favourite)
+{
+    const auto path = file.getFullPathName();
+    if (favourite == favourites.contains (path))
+        return;
+    if (favourite)
+        favourites.add (path);
+    else
+        favourites.removeString (path);
+    settings->setValue ("favourites", favourites.joinIntoString ("\n"));
+    settings->saveIfNeeded();
+    sendChangeMessage();
 }
 
 void LibraryStore::saveFolders()

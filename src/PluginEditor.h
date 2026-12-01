@@ -38,6 +38,7 @@ private:
     void paintListBoxItem (int, juce::Graphics&, int, int, bool) override {}
     juce::Component* refreshComponentForRow (int row, bool selected, juce::Component* existing) override;
     void selectedRowsChanged (int) override { results.updateContent(); }
+    void returnKeyPressed (int row) override { loadRow (row, juce::ModifierKeys::currentModifiers.isShiftDown() ? 1 : 0); }
 
     void timerCallback() override;
 
@@ -45,6 +46,7 @@ private:
     void refreshLibrary();
     void refreshFolderMenu();
     void loadRow (int row, int slot);
+    void stepSlot (int slot, int delta);
     void loadFile (int slot, const juce::File& file);
     void chooseFile (int slot);
     void chooseFolder();

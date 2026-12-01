@@ -616,6 +616,24 @@ int main()
         root.deleteRecursively();
     });
 
+    test ("previous and next step through the filtered list and wrap around", [&] {
+        std::vector<LibraryEntry> all;
+        for (auto name : { "a", "b", "c", "d", "e" })
+            all.push_back ({ juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (name) + ".wav"), "pack", name });
+        const std::vector<int> shown { 1, 3, 4 };               // b, d, e after a search
+        auto name = [&] (int i) { return i < 0 ? juce::String ("none") : all[(size_t) i].name; };
+
+        CHECK (name (stepThrough (all, shown, all[1].file, 1)) == "d", "b next %s", name (stepThrough (all, shown, all[1].file, 1)).toRawUTF8());
+        CHECK (name (stepThrough (all, shown, all[4].file, 1)) == "b", "e next wraps to %s", name (stepThrough (all, shown, all[4].file, 1)).toRawUTF8());
+        CHECK (name (stepThrough (all, shown, all[1].file, -1)) == "e", "b previous wraps to %s", name (stepThrough (all, shown, all[1].file, -1)).toRawUTF8());
+        CHECK (name (stepThrough (all, shown, all[0].file, 1)) == "b", "not in list: next is the first");
+        CHECK (name (stepThrough (all, shown, juce::File(), -1)) == "e", "empty slot: previous is the last");
+        CHECK (stepThrough (all, {}, all[0].file, 1) == -1, "empty list");
+
+        const auto favs = filterFavourites (all, shown, { all[3].file.getFullPathName(), all[0].file.getFullPathName() });
+        CHECK (favs.size() == 1 && favs[0] == 3, "favourites within the search: %d", (int) favs.size());
+    });
+
     std::printf ("\n%s: %d failure(s)\n", failures == 0 ? "PASSED" : "FAILED", failures);
     return failures == 0 ? 0 : 1;
 }
