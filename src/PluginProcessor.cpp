@@ -185,9 +185,18 @@ bool IRPaulProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 void IRPaulProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.setParams (readParams());
+    setLatencySamples (0);
+
+    // Some hosts prepare again while a song plays, with nothing changed. Rebuilding would cut off the
+    // convolution's tail and click every time, so only rebuild for a new rate or a bigger block.
+    samplesPerBlock = juce::jmax (1, samplesPerBlock);
+    if (sampleRate == preparedRate && samplesPerBlock <= preparedBlock)
+        return;
+    preparedRate = sampleRate;
+    preparedBlock = samplesPerBlock;
+
     engine.prepare (sampleRate, samplesPerBlock);
     mono.setSize (3, samplesPerBlock, false, true, false);
-    setLatencySamples (0);
 
     // The convolution resamples IRs to the session rate when they are loaded, so reload after a rate change.
     for (int s = 0; s < irpaul::IREngine::numSlots; ++s)

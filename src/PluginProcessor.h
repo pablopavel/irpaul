@@ -108,6 +108,8 @@ private:
 
     irpaul::IREngine engine;
     juce::AudioBuffer<float> mono;
+    double preparedRate = 0.0;     // what the engine was last built for, so a repeat prepare changes nothing
+    int preparedBlock = 0;
     std::array<juce::File, irpaul::IREngine::numSlots> slotFiles;
     mutable juce::CriticalSection slotLock;
 

@@ -204,6 +204,120 @@ int main()
         CHECK (! info.loaded && info.missingName == "gone.wav", "loaded %d, missing '%s'", (int) info.loaded, info.missingName.toRawUTF8());
     });
 
+    // Hosts differ in how they call a plugin. The output must not depend on any of it.
+    test ("odd hosts: block sizes, re-prepares and stereo input give the same sound", [&] {
+        const auto irFile = writeIR ("host.wav", false, 1.0f);
+        auto reference = makeProcessor();
+        reference->loadSlot (0, irFile);
+        set (*reference, "bell2Gain", 3.0f);
+        settle (*reference);
+        const auto want = run (*reference, noise);
+
+        auto compare = [&want, &noise] (const std::vector<float>& got, const char* what, double seconds) {
+            float err = 0.0f;
+            for (size_t i = 0; i < got.size(); ++i) err = std::max (err, std::abs (got[i] - want[i]));
+            CHECK (err < 1e-4f, "%s: differs from the normal run by %g", what, err);
+            std::printf ("     %-52s %5.1f%% of real time\n", what, 100.0 * seconds / (noise.size() / sr));
+        };
+
+        // Feeds the noise in blocks of the given sizes, through a buffer with the given channels.
+        auto feed = [&] (IRPaulProcessor& p, std::function<int (int)> nextSize, int inChannels, double& seconds) {
+            juce::MidiBuffer midi;
+            juce::AudioBuffer<float> buffer (2, 8192);
+            std::vector<float> out (noise.size());
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            for (size_t s = 0, k = 0; s < noise.size(); ++k)
+            {
+                const int n = (int) std::min ((size_t) nextSize ((int) k), noise.size() - s);
+                buffer.setSize (2, n, false, false, true);
+                buffer.clear();
+                for (int ch = 0; ch < inChannels; ++ch)
+                    buffer.copyFrom (ch, 0, noise.data() + s, n);
+                p.processBlock (buffer, midi);
+                std::copy (buffer.getReadPointer (0), buffer.getReadPointer (0) + n, out.begin() + (long) s);
+                s += (size_t) n;
+            }
+            seconds = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0;
+            return out;
+        };
+
+        auto prepared = [&] (int promisedBlock, int inChannels) {
+            auto p = std::make_unique<IRPaulProcessor>();
+            p->setPlayConfigDetails (inChannels, 2, sr, promisedBlock);
+            p->prepareToPlay (sr, promisedBlock);
+            set (*p, "lowCut", 20.0f);
+            set (*p, "highCut", 20000.0f);
+            set (*p, "bell2Gain", 3.0f);
+            p->loadSlot (0, irFile);
+            settle (*p);
+            return p;
+        };
+
+        double t = 0.0;
+        juce::Random r (3);
+        { auto p = prepared (4096, 1); const auto got = feed (*p, [&r] (int) { return 1 + r.nextInt (4096); }, 1, t); compare (got, "random block sizes 1 to 4096", t); }
+        { auto p = prepared (1, 1);    const auto got = feed (*p, [] (int) { return 1024; }, 1, t); compare (got, "host promised 1-sample blocks, sends 1024", t); }
+        { auto p = prepared (128, 1);  const auto got = feed (*p, [] (int) { return 441; }, 1, t); compare (got, "host promised 128, sends 441", t); }
+        { auto p = prepared (512, 2);  const auto got = feed (*p, [] (int) { return 512; }, 2, t); compare (got, "stereo input carrying the same DI", t); }
+        {
+            // Some hosts prepare again while the song plays (when routing or the buffer changes).
+            auto p = prepared (512, 1);
+            int calls = 0;
+            const auto got = feed (*p, [&] (int k) {
+                if (k > 0 && k % 40 == 0) { p->prepareToPlay (sr, 512); ++calls; }
+                return 512; }, 1, t);
+            float err = 0.0f;
+            for (size_t i = 0; i < got.size(); ++i) err = std::max (err, std::abs (got[i] - want[i]));
+            CHECK (err < 1e-4f, "re-prepared %d times while playing: differs by %g (a click each time)", calls, err);
+        }
+    });
+
+    // Small host buffers make zero-latency convolution work harder. Two 2-second room IRs is the worst case.
+    test ("two IRs keep up at small buffer sizes", [&] {
+      for (double seconds : { 0.2, 2.0 })
+      {
+        juce::Random r (11);
+        std::vector<float> room ((size_t) (seconds * sr));
+        for (size_t i = 0; i < room.size(); ++i)
+            room[i] = (r.nextFloat() * 2.0f - 1.0f) * (float) std::exp (-(double) i / (0.2 * seconds * sr));
+        const auto roomFile = tempDir().getChildFile ("room.wav");
+        irpaul::writeMonoWav (roomFile, room, sr);
+        std::printf ("     two %.1f s IRs:\n", seconds);
+
+        for (int size : { 16, 32, 64, 128 })
+        {
+            auto p = std::make_unique<IRPaulProcessor>();
+            p->setPlayConfigDetails (1, 2, sr, size);
+            p->prepareToPlay (sr, size);
+            p->loadSlot (0, roomFile);
+            p->loadSlot (1, roomFile);
+            set (*p, "blend", 50.0f);
+            settle (*p);
+
+            juce::AudioBuffer<float> buffer (2, size);
+            juce::MidiBuffer midi;
+            const double budgetMs = 1000.0 * size / sr;
+            double worst = 0.0;
+            int heavy = 0, blocks = 0;
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            for (size_t s = 0; s + (size_t) size <= noise.size(); s += (size_t) size, ++blocks)
+            {
+                buffer.clear();
+                buffer.copyFrom (0, 0, noise.data() + s, size);
+                const auto b0 = juce::Time::getMillisecondCounterHiRes();
+                p->processBlock (buffer, midi);
+                const double took = juce::Time::getMillisecondCounterHiRes() - b0;
+                worst = std::max (worst, took);
+                heavy += took > 0.5 * budgetMs ? 1 : 0;
+            }
+            const double average = (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0 / (noise.size() / sr);
+            std::printf ("     %3d-sample buffer: %4.1f%% of real time on average, slowest block %3.0f%% of its time, %d of %d blocks over half\n",
+                         size, 100.0 * average, 100.0 * worst / budgetMs, heavy, blocks);
+            CHECK (average < 0.5, "%d-sample buffer uses %.0f%% of real time", size, 100.0 * average);
+        }
+      }
+    });
+
     tempDir().deleteRecursively();
     std::printf ("\n%s: %d failure(s)\n", failures == 0 ? "PASSED" : "FAILED", failures);
     return failures == 0 ? 0 : 1;
