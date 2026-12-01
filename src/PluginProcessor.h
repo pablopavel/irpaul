@@ -71,6 +71,11 @@ public:
     /** The highest absolute output sample since the last call, for the meter. */
     float takeOutputPeak() { return outputPeak.exchange (0.0f); }
 
+    /** The live spectrum's feed: while switched on, the audio thread copies the output (L and R
+        averaged) into a lock-free buffer, and readScope takes what has arrived. Message thread. */
+    void setScopeActive (bool active) { scopeActive.store (active); }
+    int readScope (float* dest, int maxSamples);
+
     /** The engine settings the current parameter values give. */
     irpaul::EngineParams getEngineParams() const { return readParams(); }
 
@@ -93,6 +98,12 @@ private:
     struct RawIR { juce::AudioBuffer<float> buffer; double sampleRate = 0.0; irpaul::IRInfo info; double playedMs = 0.0; irpaul::Spectrum spectrum; std::vector<float> waveform; float gainDb = 0.0f;
                    bool fromSong = false; juce::String missingName; };
     std::atomic<float> outputPeak { 0.0f };
+
+    static constexpr int scopeSize = 16384;
+    juce::AbstractFifo scopeFifo { scopeSize };
+    std::vector<float> scopeBuffer = std::vector<float> ((size_t) scopeSize);
+    std::atomic<bool> scopeActive { false };
+    void pushScope (const float* l, const float* r, int n);
     std::array<RawIR, irpaul::IREngine::numSlots> raw;
 
     irpaul::IREngine engine;

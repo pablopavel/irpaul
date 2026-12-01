@@ -10,10 +10,11 @@
     Drag a point to move it (bells move up and down for gain too), scroll on a bell to change its
     width, and double-click a point to reset it. Every change goes through the plugin's parameters
     as a gesture, so the host can record it as automation. */
-class ResponseScreen : public juce::Component
+class ResponseScreen : public juce::Component, private juce::Timer
 {
 public:
     explicit ResponseScreen (IRPaulProcessor&);
+    ~ResponseScreen() override;
 
     /** Call when an IR is loaded, cleared or reshaped. */
     void refreshIR();
@@ -51,6 +52,19 @@ private:
 
     void recomputeEQ();
     void recomputeIR();
+
+    // Live spectrum of the plugin's output, drawn in green as in the mock-up.
+    void timerCallback() override;
+    static constexpr int fftOrder = 12, fftSize = 1 << fftOrder;
+    juce::dsp::FFT fft { fftOrder };
+    juce::dsp::WindowingFunction<float> window { (size_t) fftSize, juce::dsp::WindowingFunction<float>::hann, false };
+    std::vector<float> ring = std::vector<float> ((size_t) fftSize), fftData = std::vector<float> ((size_t) fftSize * 2),
+                       incoming = std::vector<float> (16384);
+    int ringPos = 0, quietFrames = 0;
+    std::vector<float> livePower;                  // per point on hz, smoothed over time
+    std::vector<std::pair<int, int>> bandBins;     // FFT bins in a 1/6-octave band around each point
+    double binsRate = 0.0;
+    bool liveVisible = false;
     void attach (std::unique_ptr<juce::ParameterAttachment>& att, juce::RangedAudioParameter* p, bool reshapesIR);
 
     static float valueOf (const juce::RangedAudioParameter* p) { return p->convertFrom0to1 (p->getValue()); }

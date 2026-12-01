@@ -13,8 +13,11 @@ namespace faceplate
                            yellow { 0xffe8c84f }, highlight { 0x12ffffff };
     }
 
-    /** Panel lettering. The mock-up uses Barlow Condensed; Bahnschrift ships with Windows 10 and later. */
+    /** Panel lettering in Barlow Condensed (bundled), semibold or medium. */
     juce::FontOptions panelFont (float height, bool bold = true);
+
+    /** The logo's weight: Barlow Condensed bold. */
+    juce::FontOptions logoFont (float height);
     juce::FontOptions bodyFont (float height);
 
     /** A button with this property set to true draws an LED that lights when the button is on. */
@@ -24,6 +27,7 @@ namespace faceplate
     {
     public:
         Look();
+        ~Look() override;
 
         void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height, float pos,
                                float startAngle, float endAngle, juce::Slider&) override;
@@ -37,6 +41,10 @@ namespace faceplate
         void fillTextEditorBackground (juce::Graphics&, int width, int height, juce::TextEditor&) override;
         void drawTextEditorOutline (juce::Graphics&, int width, int height, juce::TextEditor&) override;
         juce::Font getPopupMenuFont() override;
+
+    private:
+        struct Fonts;                     // keeps the bundled typefaces loaded while a window is open
+        std::unique_ptr<Fonts> fonts;
     };
 
     /** Brushed charcoal plate with a dark edge. */

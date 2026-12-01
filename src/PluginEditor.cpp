@@ -191,7 +191,7 @@ void IRPaulEditor::paint (juce::Graphics& g)
     const auto logo = juce::Rectangle<float> (64.0f, cy - 19.0f, 112.0f, 38.0f);
     g.setColour (colour::ink);
     g.drawRect (logo, 2.0f);
-    g.setFont (juce::Font (panelFont (30.0f)).withExtraKerningFactor (0.04f));
+    g.setFont (juce::Font (logoFont (31.0f)).withExtraKerningFactor (0.04f));
     g.drawText ("IRPAUL", logo, juce::Justification::centred, false);
     g.setColour (colour::mute);
     g.setFont (panelFont (15.0f, false));
@@ -235,10 +235,11 @@ void IRPaulEditor::paint (juce::Graphics& g)
         g.drawText (text, item.withTrimmedLeft (6.0f), juce::Justification::centredLeft, false);
     };
     g.setFont (bodyFont (13.0f));
-    swatch (colour::ink, 3.0f, "Output after EQ", 140.0f);
-    swatch (juce::Colour (0xff8f988f), 1.0f, "IR alone", 100.0f);
+    swatch (colour::ink, 3.0f, "Output after EQ", 132.0f);
+    swatch (juce::Colour (0xff8f988f), 1.0f, "IR alone", 92.0f);
+    swatch (colour::green, 3.0f, "Live output", 106.0f);
     g.setColour (colour::mute);
-    g.drawText ("Drag points, scroll a bell for width, double-click to reset", legend, juce::Justification::centredLeft, true);
+    g.drawText (juce::String::fromUTF8 ("Drag points \xc2\xb7 scroll a bell for width \xc2\xb7 double-click resets"), legend, juce::Justification::centredLeft, true);
 
     // Speaker caption
     auto caption = speakerText.toFloat();

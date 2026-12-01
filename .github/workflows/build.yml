@@ -17,7 +17,7 @@ jobs:
         run: cmake -B build -A x64
 
       - name: Build plugin and tests
-        run: cmake --build build --config Release --parallel --target IRPaul_VST3 IRPaul_Standalone IRPaulTests IRPaulLoadCheck IRPaulEditorSnapshot
+        run: cmake --build build --config Release --parallel --target IRPaul_VST3 IRPaul_Standalone IRPaulTests IRPaulLoadCheck IRPaulEditorSnapshot IRPaulProcessorChecks
 
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
@@ -60,7 +60,7 @@ jobs:
         run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build --target IRPaulTests IRPaul_VST3 IRPaulLoadCheck IRPaulEditorSnapshot
+        run: cmake --build build --target IRPaulTests IRPaul_VST3 IRPaulLoadCheck IRPaulEditorSnapshot IRPaulProcessorChecks
 
       - name: Run tests
         run: ctest --test-dir build --output-on-failure

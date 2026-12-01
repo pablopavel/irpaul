@@ -244,6 +244,8 @@ void IRPaulProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     const float peak = juce::jmax (std::abs (rangeL.getStart()), std::abs (rangeL.getEnd()),
                                    std::abs (rangeR.getStart()), std::abs (rangeR.getEnd()));
     for (float seen = outputPeak.load(); peak > seen && ! outputPeak.compare_exchange_weak (seen, peak);) {}
+    if (scopeActive.load())
+        pushScope (l, r, n);
 
     if (numOut >= 2)
     {
@@ -258,6 +260,26 @@ void IRPaulProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         juce::FloatVectorOperations::multiply (l, 0.5f, n);
         buffer.copyFrom (0, 0, l, n);
     }
+}
+
+void IRPaulProcessor::pushScope (const float* l, const float* r, int n)
+{
+    // Audio thread: no locks, no allocation. If the screen hasn't kept up, the newest samples are dropped.
+    int start1, size1, start2, size2;
+    scopeFifo.prepareToWrite (n, start1, size1, start2, size2);
+    for (int i = 0; i < size1; ++i) scopeBuffer[(size_t) (start1 + i)] = 0.5f * (l[i] + r[i]);
+    for (int i = 0; i < size2; ++i) scopeBuffer[(size_t) (start2 + i)] = 0.5f * (l[size1 + i] + r[size1 + i]);
+    scopeFifo.finishedWrite (size1 + size2);
+}
+
+int IRPaulProcessor::readScope (float* dest, int maxSamples)
+{
+    int start1, size1, start2, size2;
+    scopeFifo.prepareToRead (maxSamples, start1, size1, start2, size2);
+    std::copy_n (scopeBuffer.begin() + start1, size1, dest);
+    std::copy_n (scopeBuffer.begin() + start2, size2, dest + size1);
+    scopeFifo.finishedRead (size1 + size2);
+    return size1 + size2;
 }
 
 juce::String IRPaulProcessor::loadSlot (int slot, const juce::File& file)

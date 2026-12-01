@@ -1,12 +1,37 @@
 #include "FaceplateLook.h"
+#include "IRPaulAssets.h"
 
 namespace faceplate
 {
 
+namespace
+{
+    // Barlow Condensed, loaded once from the plugin binary and shared while any IRPaul window is open.
+    struct Typefaces
+    {
+        juce::Typeface::Ptr medium = juce::Typeface::createSystemTypefaceFor (IRPaulAssets::BarlowCondensedMedium_ttf,
+                                                                              (size_t) IRPaulAssets::BarlowCondensedMedium_ttfSize);
+        juce::Typeface::Ptr semiBold = juce::Typeface::createSystemTypefaceFor (IRPaulAssets::BarlowCondensedSemiBold_ttf,
+                                                                                (size_t) IRPaulAssets::BarlowCondensedSemiBold_ttfSize);
+        juce::Typeface::Ptr bold = juce::Typeface::createSystemTypefaceFor (IRPaulAssets::BarlowCondensedBold_ttf,
+                                                                            (size_t) IRPaulAssets::BarlowCondensedBold_ttfSize);
+    };
+}
+
 juce::FontOptions panelFont (float height, bool bold)
 {
-    return juce::FontOptions ("Bahnschrift", height, bold ? juce::Font::bold : juce::Font::plain);
+    // Sized by the em, as CSS sizes text, so the mock-up's pixel sizes carry over.
+    const juce::SharedResourcePointer<Typefaces> faces;
+    return juce::FontOptions (bold ? faces->semiBold : faces->medium).withPointHeight (height);
 }
+
+juce::FontOptions logoFont (float height)
+{
+    const juce::SharedResourcePointer<Typefaces> faces;
+    return juce::FontOptions (faces->bold).withPointHeight (height);
+}
+
+struct Look::Fonts { juce::SharedResourcePointer<Typefaces> faces; };
 
 juce::FontOptions bodyFont (float height) { return juce::FontOptions (height); }
 
@@ -34,7 +59,7 @@ namespace
     }
 }
 
-Look::Look()
+Look::Look() : fonts (std::make_unique<Fonts>())
 {
     using namespace colour;
     setColour (juce::ResizableWindow::backgroundColourId, background);
@@ -60,6 +85,8 @@ Look::Look()
     setColour (juce::TooltipWindow::backgroundColourId, panel);
     setColour (juce::TooltipWindow::textColourId, ink);
 }
+
+Look::~Look() = default;
 
 void Look::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float pos,
                              float startAngle, float endAngle, juce::Slider& slider)

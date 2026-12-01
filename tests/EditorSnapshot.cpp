@@ -103,6 +103,23 @@ int main (int argc, char** argv)
         return fail ("the editor could not be created");
     juce::MessageManager::getInstance()->runDispatchLoopUntil (100);   // let change messages reach it
 
+    // Play a second of noise at about -20 dBFS through it, so the live spectrum has something to show.
+    {
+        juce::AudioBuffer<float> audio (2, 512);
+        juce::MidiBuffer midi;
+        juce::Random noise (8);
+        for (int blockIndex = 0; blockIndex < 94; ++blockIndex)
+        {
+            audio.clear();
+            for (int i = 0; i < 512; ++i)
+                audio.setSample (0, i, (noise.nextFloat() * 2.0f - 1.0f) * 0.17f);
+            processor.processBlock (audio, midi);
+            if (blockIndex % 3 == 0)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+        }
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (80);
+    }
+
     const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
     const juce::File png (juce::String::fromUTF8 (argv[1]));
     png.deleteFile();

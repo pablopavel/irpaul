@@ -35,6 +35,71 @@ ResponseScreen::ResponseScreen (IRPaulProcessor& p)
 
     recomputeEQ();
     recomputeIR();
+
+    processor.setScopeActive (true);
+    startTimerHz (30);
+}
+
+ResponseScreen::~ResponseScreen()
+{
+    processor.setScopeActive (false);
+}
+
+void ResponseScreen::timerCallback()
+{
+    const int got = processor.readScope (incoming.data(), (int) incoming.size());
+    if (got == 0)
+    {
+        // Nothing arriving: the host has stopped processing. Let the line go after half a second.
+        if (liveVisible && ++quietFrames > 15)
+        {
+            liveVisible = false;
+            repaint();
+        }
+        return;
+    }
+    quietFrames = 0;
+
+    for (int i = 0; i < got; ++i)
+    {
+        ring[(size_t) ringPos] = incoming[(size_t) i];
+        ringPos = (ringPos + 1) % fftSize;
+    }
+
+    // The last fftSize samples in time order, windowed, then their magnitudes.
+    std::fill (fftData.begin(), fftData.end(), 0.0f);
+    for (int i = 0; i < fftSize; ++i)
+        fftData[(size_t) i] = ring[(size_t) ((ringPos + i) % fftSize)];
+    window.multiplyWithWindowingTable (fftData.data(), (size_t) fftSize);
+    fft.performFrequencyOnlyForwardTransform (fftData.data());
+
+    const double rate = processor.getSessionRate();
+    if (rate != binsRate)
+    {
+        binsRate = rate;
+        bandBins.resize (hz.size());
+        const double binHz = rate / fftSize;
+        for (size_t i = 0; i < hz.size(); ++i)
+        {
+            const int lo = juce::jlimit (1, fftSize / 2, (int) std::lround (hz[i] * std::pow (2.0, -smoothingOctaves / 2.0) / binHz));
+            const int hi = juce::jlimit (lo, fftSize / 2, (int) std::lround (hz[i] * std::pow (2.0, smoothingOctaves / 2.0) / binHz));
+            bandBins[i] = { lo, hi };
+        }
+        livePower.assign (hz.size(), 0.0f);
+    }
+
+    // Power in each band, scaled so the bands add up to the signal's power (a full-scale sine reads -3 dB).
+    const float scale = 2.0f / ((float) fftSize * (float) fftSize * 0.375f);
+    for (size_t i = 0; i < hz.size(); ++i)
+    {
+        float p = 0.0f;
+        for (int k = bandBins[i].first; k <= bandBins[i].second; ++k)
+            p += fftData[(size_t) k] * fftData[(size_t) k];
+        p *= scale;
+        livePower[i] = liveVisible ? 0.75f * livePower[i] + 0.25f * p : p;
+    }
+    liveVisible = true;
+    repaint();
 }
 
 void ResponseScreen::attach (std::unique_ptr<juce::ParameterAttachment>& att, juce::RangedAudioParameter* p, bool reshapesIR)
@@ -210,6 +275,24 @@ void ResponseScreen::paint (juce::Graphics& g)
         g.fillPath (fill);
         g.setColour (ink);
         g.strokePath (out, juce::PathStrokeType (2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+
+    // Live spectrum: band power in dBFS, raised so a guitar at a normal level sits around the curves.
+    if (liveVisible && livePower.size() == hz.size())
+    {
+        constexpr float liveOffsetDb = 24.0f, floorDb = -110.0f;
+        juce::Path live;
+        bool drawing = false;
+        for (size_t i = 0; i < hz.size(); ++i)
+        {
+            const float db = 10.0f * std::log10 (livePower[i] + 1e-20f);
+            if (db < floorDb) { drawing = false; continue; }
+            const juce::Point<float> pt { xForHz (hz[i]), yForDb (db + liveOffsetDb) };
+            if (drawing) live.lineTo (pt); else live.startNewSubPath (pt);
+            drawing = true;
+        }
+        g.setColour (green.withAlpha (0.75f));
+        g.strokePath (live, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved));
     }
     g.restoreState();
 

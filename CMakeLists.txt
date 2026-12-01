@@ -25,6 +25,15 @@ set(IRPAUL_ENGINE_SOURCES
     src/ResponseCurve.cpp
     src/IRCapture.cpp)
 
+# Barlow Condensed, the panel lettering from the mock-up (SIL Open Font License, see resources/fonts/OFL.txt).
+juce_add_binary_data(IRPaulAssets
+    HEADER_NAME IRPaulAssets.h
+    NAMESPACE IRPaulAssets
+    SOURCES
+        resources/fonts/BarlowCondensed-Medium.ttf
+        resources/fonts/BarlowCondensed-SemiBold.ttf
+        resources/fonts/BarlowCondensed-Bold.ttf)
+
 juce_add_plugin(IRPaul
     COMPANY_NAME "IRPaul"
     BUNDLE_ID "io.github.irpaul"
@@ -61,6 +70,7 @@ target_link_libraries(IRPaul
     PRIVATE
         juce::juce_audio_utils
         juce::juce_dsp
+        IRPaulAssets
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
@@ -122,6 +132,7 @@ if(IRPAUL_BUILD_TESTS)
         PRIVATE
             juce::juce_audio_utils
             juce::juce_dsp
+            IRPaulAssets
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
@@ -146,6 +157,7 @@ if(IRPAUL_BUILD_TESTS)
         PRIVATE
             juce::juce_audio_utils
             juce::juce_dsp
+            IRPaulAssets
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
