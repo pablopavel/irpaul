@@ -72,6 +72,41 @@ int main (int argc, char** argv)
     }
     std::printf ("ok   processed %d channels of audio\n", channels);
 
+    // With no IR loaded the DI must come out unchanged, in 32-bit and in 64-bit hosts alike.
+    // (A host sending 64-bit audio to a 32-bit-only plugin gets pure noise, so this must hold.)
+    auto passesDI = [&] (auto sampleType) -> juce::String {
+        using T = decltype (sampleType);
+        juce::AudioBuffer<T> b (channels, 512);
+        juce::Random r (2);
+        double worst = 0.0;
+        for (int block = 0; block < 100; ++block)
+        {
+            b.clear();
+            std::vector<T> in (512);
+            for (int i = 0; i < 512; ++i)
+                b.setSample (0, i, in[(size_t) i] = (T) (r.nextFloat() * 0.5f - 0.25f));
+            plugin->processBlock (b, midi);
+            for (int ch = 0; ch < juce::jmin (2, plugin->getTotalNumOutputChannels()); ++ch)
+                for (int i = 0; i < 512; ++i)
+                    worst = std::max (worst, std::abs ((double) b.getSample (ch, i) - (double) in[(size_t) i]));
+        }
+        return worst < 1e-5 ? juce::String() : "the DI changed by up to " + juce::String (worst);
+    };
+
+    if (auto err = passesDI (0.0f); err.isNotEmpty())
+        return fail ("32-bit: " + err);
+    if (! plugin->supportsDoublePrecisionProcessing())
+        return fail ("the plugin does not accept 64-bit audio");
+    plugin->releaseResources();
+    plugin->setProcessingPrecision (juce::AudioProcessor::doublePrecision);
+    plugin->prepareToPlay (48000.0, 512);
+    if (auto err = passesDI (0.0); err.isNotEmpty())
+        return fail ("64-bit: " + err);
+    plugin->releaseResources();
+    plugin->setProcessingPrecision (juce::AudioProcessor::singlePrecision);
+    plugin->prepareToPlay (48000.0, 512);
+    std::printf ("ok   the DI passes through unchanged in 32-bit and 64-bit audio\n");
+
     juce::MemoryBlock state;
     plugin->getStateInformation (state);
     plugin->setStateInformation (state.getData(), (int) state.getSize());

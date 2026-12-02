@@ -197,6 +197,7 @@ void IRPaulProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     engine.prepare (sampleRate, samplesPerBlock);
     mono.setSize (3, samplesPerBlock, false, true, false);
+    fromDouble.setSize (juce::jmax (2, getTotalNumInputChannels(), getTotalNumOutputChannels()), samplesPerBlock, false, true, false);
 
     // The convolution resamples IRs to the session rate when they are loaded, so reload after a rate change.
     for (int s = 0; s < irpaul::IREngine::numSlots; ++s)
@@ -225,7 +226,12 @@ void IRPaulProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
 {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
-    const int numIn = getTotalNumInputChannels(), numOut = getTotalNumOutputChannels();
+    const int numIn = juce::jmin (getTotalNumInputChannels(), buffer.getNumChannels());
+    const int numOut = juce::jmin (getTotalNumOutputChannels(), buffer.getNumChannels());
+
+    // A host that sends audio before preparing the plugin (against the VST3 rules) still gets sound.
+    if (preparedRate <= 0.0)
+        prepareToPlay (getSampleRate() > 0.0 ? getSampleRate() : 48000.0, juce::jmax (n, getBlockSize()));
 
     if (mono.getNumSamples() < n)
         mono.setSize (3, n, false, false, true);   // only if the host breaks its block-size promise
@@ -269,6 +275,25 @@ void IRPaulProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         juce::FloatVectorOperations::multiply (l, 0.5f, n);
         buffer.copyFrom (0, 0, l, n);
     }
+}
+
+void IRPaulProcessor::processBlock (juce::AudioBuffer<double>& buffer, juce::MidiBuffer& midi)
+{
+    // The engine works in 32-bit, which is plenty for a cab; this only converts the host's audio.
+    const int n = buffer.getNumSamples(), channels = buffer.getNumChannels();
+    if (fromDouble.getNumChannels() < channels || fromDouble.getNumSamples() < n)
+        fromDouble.setSize (juce::jmax (channels, fromDouble.getNumChannels()), juce::jmax (n, fromDouble.getNumSamples()), false, false, true);
+
+    juce::AudioBuffer<float> view (fromDouble.getArrayOfWritePointers(), channels, n);
+    for (int ch = 0; ch < channels; ++ch)
+        for (int i = 0; i < n; ++i)
+            view.setSample (ch, i, (float) buffer.getSample (ch, i));
+
+    processBlock (view, midi);
+
+    for (int ch = 0; ch < channels; ++ch)
+        for (int i = 0; i < n; ++i)
+            buffer.setSample (ch, i, (double) view.getSample (ch, i));
 }
 
 void IRPaulProcessor::pushScope (const float* l, const float* r, int n)

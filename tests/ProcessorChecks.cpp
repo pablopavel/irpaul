@@ -272,6 +272,16 @@ int main()
         }
     });
 
+    test ("a host that sends audio before preparing still gets the DI through", [&] {
+        IRPaulProcessor p;
+        p.setPlayConfigDetails (1, 2, sr, block);   // no prepareToPlay, as some hosts do
+        const std::vector<float> in (noise.begin(), noise.begin() + 4 * block);
+        const auto out = run (p, in);
+        float err = 0.0f;
+        for (size_t i = 0; i < in.size(); ++i) err = std::max (err, std::abs (out[i] - in[i]));
+        CHECK (err < 1e-6f, "the DI changed by %g", err);
+    });
+
     // Small host buffers make zero-latency convolution work harder. Two 2-second room IRs is the worst case.
     test ("two IRs keep up at small buffer sizes", [&] {
       for (double seconds : { 0.2, 2.0 })

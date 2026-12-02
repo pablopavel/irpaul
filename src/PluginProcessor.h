@@ -20,7 +20,8 @@ public:
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
-    using AudioProcessor::processBlock;
+    void processBlock (juce::AudioBuffer<double>&, juce::MidiBuffer&) override;
+    bool supportsDoublePrecisionProcessing() const override { return true; }   // some hosts send 64-bit audio whatever the plugin says
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -108,6 +109,7 @@ private:
 
     irpaul::IREngine engine;
     juce::AudioBuffer<float> mono;
+    juce::AudioBuffer<float> fromDouble;   // 64-bit hosts: their audio is converted here and back
     double preparedRate = 0.0;     // what the engine was last built for, so a repeat prepare changes nothing
     int preparedBlock = 0;
     std::array<juce::File, irpaul::IREngine::numSlots> slotFiles;
