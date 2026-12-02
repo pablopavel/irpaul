@@ -19,7 +19,7 @@ Work happens on the `v1-engine` branch. `main` holds only the initial commit unt
 
 | File | What it does |
 |---|---|
-| `src/IREngine.*` | DSP core with no plugin dependencies. Two `juce::dsp::Convolution` slots (NonUniform head 256, zero latency); per-slot blend, polarity and pan (balance law, centre = unity); low cut, two bells and high cut; mix; output gain. If no IR is loaded, the DI passes through. `loadIR` takes the gain from the caller (see `loudnessGain`). |
+| `src/IREngine.*` | DSP core with no plugin dependencies. Two `juce::dsp::Convolution` slots (NonUniform head 256, zero latency), always fed in pieces of at most 256 samples (`maxChunk`): JUCE sizes its zero-latency FFT by the host's promised block size, and AirDAW promises 8192; per-slot blend, polarity and pan (balance law, centre = unity); low cut, two bells and high cut; mix; output gain. If no IR is loaded, the DI passes through. `loadIR` takes the gain from the caller (see `loudnessGain`). |
 | `src/IRFile.*` | Reads WAV/AIFF/FLAC as mono at the file's own rate, capped at 2 s. |
 | `src/IRTools.*` | `analyseIR` (length, onset at −30 dB, tail at −60 dB) and `shapeIR` (Align start keeps 0.1 ms of pre-roll; Length cuts with a 10 ms fade). |
 | `src/IRLibrary.*` | Folder scan, search, pack filter, `filterFavourites`, and `stepThrough` (previous and next, wrapping). A folder with IR files directly inside is one pack; a folder of only subfolders is one pack per subfolder. |

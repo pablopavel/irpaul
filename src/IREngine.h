@@ -52,6 +52,10 @@ class IREngine
 public:
     static constexpr int numSlots = 2;
     static constexpr double maxIRSeconds = 2.0;
+    // The convolution works in pieces of at most this size, whatever block size the host promises:
+    // JUCE sizes its zero-latency FFT by the promise, so a host promising 8192 (AirDAW) made every
+    // small block cost a 16384-point FFT and the plugin could not keep up.
+    static constexpr int maxChunk = 256;
 
     IREngine();
 

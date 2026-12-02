@@ -23,7 +23,7 @@ IREngine::IREngine()
 void IREngine::prepare (double newSampleRate, int maxBlockSize)
 {
     sampleRate = newSampleRate;
-    maxBlock = juce::jmax (1, maxBlockSize);
+    maxBlock = juce::jlimit (1, maxChunk, maxBlockSize);
 
     juce::dsp::ProcessSpec monoSpec { sampleRate, (juce::uint32) maxBlock, 1 };
     for (auto& c : conv)

@@ -282,6 +282,41 @@ int main()
         CHECK (err < 1e-6f, "the DI changed by %g", err);
     });
 
+    // AirDAW prepares every plugin for 8192-sample blocks, then sends 64 at a time at 96 kHz. The
+    // convolution must not size its work by the promise, or each small block costs a huge FFT.
+    test ("a host promising 8192-sample blocks but sending 64 at 96 kHz keeps up", [&] {
+        for (bool withIR : { false, true })
+        {
+            constexpr double rate = 96000.0;
+            constexpr int size = 64;
+            IRPaulProcessor p;
+            p.setPlayConfigDetails (2, 2, rate, 8192);
+            p.prepareToPlay (rate, 8192);
+            if (withIR) { p.loadSlot (0, writeIR ("airdaw.wav", false, 1.0f)); settle (p); }
+
+            juce::AudioBuffer<float> buffer (2, size);
+            juce::MidiBuffer midi;
+            const double budgetMs = 1000.0 * size / rate;
+            double worst = 0.0, total = 0.0;
+            const int blocks = (int) (2.0 * rate) / size;
+            for (int b = 0; b < blocks; ++b)
+            {
+                buffer.clear();
+                for (int ch = 0; ch < 2; ++ch)
+                    buffer.copyFrom (ch, 0, noise.data() + (size_t) (b * size) % (noise.size() - size), size);
+                const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                p.processBlock (buffer, midi);
+                const double took = juce::Time::getMillisecondCounterHiRes() - t0;
+                worst = std::max (worst, took);
+                total += took;
+            }
+            const double average = total / (blocks * budgetMs);
+            std::printf ("     %s: %4.1f%% of real time on average, slowest block %3.0f%% of its time\n",
+                         withIR ? "with an IR" : "no IR     ", 100.0 * average, 100.0 * worst / budgetMs);
+            CHECK (average < 0.1, "%s uses %.0f%% of real time", withIR ? "with an IR it" : "with no IR it", 100.0 * average);
+        }
+    });
+
     // Small host buffers make zero-latency convolution work harder. Two 2-second room IRs is the worst case.
     test ("two IRs keep up at small buffer sizes", [&] {
       for (double seconds : { 0.2, 2.0 })
